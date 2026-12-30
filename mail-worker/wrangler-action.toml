@@ -8,6 +8,7 @@ enabled = true
 
 [[d1_databases]]
 binding = "db"
+# Display name only; lookups use database_id. Supplied by D1_DATABASE_NAME.
 database_name = "${D1_DATABASE_NAME}"
 database_id = "${D1_DATABASE_ID}"
 

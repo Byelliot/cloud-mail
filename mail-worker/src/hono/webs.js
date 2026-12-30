@@ -22,4 +22,5 @@ import '../api/telegram-api'
 import '../api/oauth-api'
 import '../api/bark-api'
 import '../api/push-api'
+import '../api/mail-rule-api'
 export default app;

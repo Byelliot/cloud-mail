@@ -1,16 +1,18 @@
 import Compressor from "compressorjs";
 
 export function getExtName(fileName) {
-    const index = fileName.lastIndexOf('.')
-    return index !== -1 ? fileName.slice(index + 1).toLowerCase() : ''
+    const name = String(fileName ?? '').trim()
+    const index = name.lastIndexOf('.')
+    return index !== -1 ? name.slice(index + 1).toLowerCase() : ''
 }
 
 export function formatBytes(bytes) {
-    if (bytes === 0) return '0 B';
+    const sizeInBytes = Number(bytes)
+    if (!Number.isFinite(sizeInBytes) || sizeInBytes <= 0) return '0 B';
     const k = 1024;
     const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    const size = (bytes / Math.pow(k, i)).toFixed(2);
+    const i = Math.min(Math.floor(Math.log(sizeInBytes) / Math.log(k)), units.length - 1);
+    const size = (sizeInBytes / Math.pow(k, i)).toFixed(2);
     return `${size} ${units[i]}`;
 }
 

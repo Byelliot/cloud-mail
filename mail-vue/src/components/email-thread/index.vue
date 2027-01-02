@@ -70,9 +70,9 @@
               <div class="att-box">
                 <div v-for="att in details[item.emailId].attList" :key="att.attId" class="att-item">
                   <div class="att-icon" @click="showImage(att)">
-                    <Icon v-bind="getIconByName(att.filename)"/>
+                    <Icon v-bind="getIconByName(attachmentName(att))"/>
                   </div>
-                  <div class="att-name" @click="showImage(att)">{{ att.filename }}</div>
+                  <div class="att-name" @click="showImage(att)">{{ attachmentName(att) }}</div>
                   <div class="att-size">{{ formatBytes(att.size) }}</div>
                   <div class="opt-icon att-icon">
                     <Icon v-if="isImage(att.filename)" icon="hugeicons:view" width="22" height="22" @click="showImage(att)"/>
@@ -233,6 +233,10 @@ function statusMessage(message) {
 
 function isImage(filename) {
   return ['png', 'jpg', 'jpeg', 'bmp', 'gif', 'jfif'].includes(getExtName(filename))
+}
+
+function attachmentName(att) {
+  return String(att?.filename ?? '').trim() || t('threadUnnamedAttachment')
 }
 
 function showImage(att) {

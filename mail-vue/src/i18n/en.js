@@ -586,6 +586,7 @@ const en = {
     threadRetry: 'Retry',
     threadMe: 'Me',
     threadConversationCount: '{total} conversations',
+    threadUnnamedAttachment: 'Unnamed attachment',
     threadMeSent: 'Me · Sent',
     threadAutoReply: 'Auto-reply',
     threadUnknownSender: 'Unknown sender',

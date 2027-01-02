@@ -586,6 +586,7 @@ const zh = {
     threadRetry: '重试',
     threadMe: '我',
     threadConversationCount: '共 {total} 个会话',
+    threadUnnamedAttachment: '未命名附件',
     threadMeSent: '我 · 已发送',
     threadAutoReply: '自动回复',
     threadUnknownSender: '未知发件人',

@@ -2,6 +2,7 @@ import {emailMessage} from '@/request/email.js'
 import {folderList} from '@/request/folder.js'
 import { defineStore } from 'pinia'
 import { proxyEmailImages } from '@/utils/email-html.js'
+import { EmailUnreadEnum } from '@/enums/email-enum.js'
 
 const DETAIL_LIMIT = 50
 const detailKey = (id, admin) => admin ? 'admin:' + id : 'mail:' + id
@@ -157,6 +158,26 @@ export const useEmailStore = defineStore('email', {
                     item.threadCount = count
                     item.threadOwnReplyCount = Number(ownReplyCount) || 0
                 }
+            }
+        },
+        markThreadRead(threadId) {
+            if (!threadId) return
+            const scrolls = [this.emailScroll, this.starScroll, this.sendScroll, this.trashScroll, ...Object.values(this.folderScrolls)]
+            for (const scroll of scrolls) {
+                const list = scroll?.emailList
+                if (!list?.length) continue
+                for (const item of list) {
+                    if (item.threadId !== threadId) continue
+                    item.unread = EmailUnreadEnum.READ
+                    item.threadUnreadCount = 0
+                }
+            }
+            if (this.contentData.email?.threadId === threadId) {
+                this.contentData.email.unread = EmailUnreadEnum.READ
+                this.contentData.email.threadUnreadCount = 0
+            }
+            for (const detail of this.details.values()) {
+                if (detail?.threadId === threadId) detail.unread = EmailUnreadEnum.READ
             }
         },
     },

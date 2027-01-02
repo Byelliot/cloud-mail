@@ -206,15 +206,24 @@ describe('mail conversation threads', () => {
 			emailConst.type.SEND,
 			emailConst.type.RECEIVE
 		]);
+		expect(thread.messages[1]).toMatchObject({ tracked: true, openCount: 0, clickCount: 0 });
 		expect(thread.hasMore).toBe(false);
 
 		const inbox = await emailService.list(c, {
 			accountId, type: emailConst.type.RECEIVE, size: 10, timeSort: 0, allReceive: 0
 		}, userId);
-		expect(inbox.list).toHaveLength(2);
-		expect(inbox.list.every(item => item.threadId === root.threadId)).toBe(true);
-		expect(inbox.list.every(item => item.threadCount === 3)).toBe(true);
-		expect(inbox.list.every(item => item.threadOwnReplyCount === 1)).toBe(true);
+		expect(inbox.total).toBe(1);
+		expect(inbox.list).toHaveLength(1);
+		expect(inbox.list[0]).toMatchObject({
+			emailId: root.emailId,
+			threadId: root.threadId,
+			threadCount: 3,
+			threadOwnReplyCount: 1,
+			threadUnreadCount: 2,
+			threadLastEmailId: followUp.emailId,
+			threadParticipants: ['Bob'],
+			unread: emailConst.unread.UNREAD
+		});
 
 		const sentList = await emailService.list(c, {
 			accountId, type: emailConst.type.SEND, size: 10, timeSort: 0
@@ -224,7 +233,10 @@ describe('mail conversation threads', () => {
 			emailId: sent.emailId,
 			threadId: root.threadId,
 			threadCount: 3,
-			threadOwnReplyCount: 1
+			threadOwnReplyCount: 1,
+			threadParticipants: ['Bob'],
+			threadRootSubject: 'Project Falcon',
+			threadRootCreateTime: root.createTime
 		});
 
 		// 新回信缺失回复头时，仅在明确的 Re: 回复且主题、对方地址匹配时保守接回原会话。
@@ -477,5 +489,63 @@ describe('mail conversation threads', () => {
 		expect(collected).toHaveLength(25);
 		expect(new Set(collected).size).toBe(25);
 		expect(collected).toEqual(ids);
+	});
+
+	it('lists one row per conversation, ordered by latest activity, with thread cursors', async () => {
+		const userId = await insertUser('admin@example.com');
+		const accountId = await insertAccount(userId, 'admin@example.com');
+		const first = await insertRawEmail({
+			userId, accountId, type: emailConst.type.RECEIVE,
+			from: 'bob@external.test', to: 'admin@example.com',
+			subject: 'Thread A', createTime: '2026-01-01 10:00:00',
+			messageId: '<a1@external.test>', threadId: 'thread_list_a'
+		});
+		const other = await insertRawEmail({
+			userId, accountId, type: emailConst.type.RECEIVE,
+			from: 'carol@external.test', to: 'admin@example.com',
+			subject: 'Thread B', createTime: '2026-01-02 10:00:00',
+			messageId: '<b1@external.test>', threadId: 'thread_list_b'
+		});
+		const latest = await insertRawEmail({
+			userId, accountId, type: emailConst.type.RECEIVE,
+			from: 'bob@external.test', to: 'admin@example.com',
+			subject: 'Re: Thread A', createTime: '2026-01-03 10:00:00',
+			messageId: '<a2@external.test>', threadId: 'thread_list_a'
+		});
+		await env.db.prepare('UPDATE email SET unread = ? WHERE email_id = ?')
+			.bind(emailConst.unread.UNREAD, latest).run();
+
+		const c = makeContext();
+		const firstPage = await emailService.list(c, {
+			accountId, type: emailConst.type.RECEIVE, size: 1, timeSort: 0, allReceive: 0
+		}, userId);
+		expect(firstPage.total).toBe(2);
+		expect(firstPage.list).toHaveLength(1);
+		expect(firstPage.list[0]).toMatchObject({
+			emailId: first,
+			subject: 'Thread A',
+			threadCount: 2,
+			threadLastEmailId: latest,
+			threadParticipants: ['bob'],
+			threadUnreadCount: 1,
+			unread: emailConst.unread.UNREAD
+		});
+
+		const secondPage = await emailService.list(c, {
+			accountId, type: emailConst.type.RECEIVE, size: 1, timeSort: 0, allReceive: 0,
+			emailId: firstPage.list[0].threadLastEmailId
+		}, userId);
+		expect(secondPage.list).toHaveLength(1);
+		expect(secondPage.list[0]).toMatchObject({
+			emailId: other,
+			subject: 'Thread B',
+			threadCount: 1,
+			threadLastEmailId: other
+		});
+		const thirdPage = await emailService.list(c, {
+			accountId, type: emailConst.type.RECEIVE, size: 1, timeSort: 0, allReceive: 0,
+			emailId: secondPage.list[0].threadLastEmailId
+		}, userId);
+		expect(thirdPage.list).toEqual([]);
 	});
 });

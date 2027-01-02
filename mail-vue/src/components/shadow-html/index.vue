@@ -1,5 +1,5 @@
 <template>
-  <div class="content-box" ref="contentBox">
+  <div class="content-box" :class="{ 'auto-height': autoHeight }" ref="contentBox">
     <div ref="container" class="content-html"></div>
   </div>
 </template>
@@ -54,6 +54,10 @@ const props = defineProps({
   html: {
     type: String,
     required: true
+  },
+  autoHeight: {
+    type: Boolean,
+    default: false
   }
 })
 
@@ -131,5 +135,11 @@ watch(() => props.html, () => {
 .content-html {
   width: 100%;
   height: 100%;
+}
+
+.content-box.auto-height,
+.content-box.auto-height .content-html {
+  height: auto;
+  overflow: visible;
 }
 </style>

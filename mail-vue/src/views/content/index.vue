@@ -29,7 +29,15 @@
     <div></div>
     <el-scrollbar ref="scrollbarRef" class="scrollbar">
       <div class="container">
-        <EmailThread v-if="showThread" :email-id="email.emailId" @select="openThreadMessage" />
+        <EmailThread
+            v-if="showThread"
+            :email-id="email.emailId"
+            :focus-email-id="queryEmailId"
+            :initial-total="threadTotal"
+            @active-change="handleThreadActive"
+            @thread-loaded="handleThreadLoaded"
+        />
+        <template v-if="!conversationMode">
         <div class="email-title">
           {{ email.subject }}
         </div>
@@ -94,6 +102,7 @@
           </div>
         </div>
         <EmailTracking v-if="isOwnSent && email.emailId" :key="email.emailId" :email-id="email.emailId"/>
+        </template>
       </div>
     </el-scrollbar>
     <el-image-viewer
@@ -170,8 +179,10 @@ const email = computed(() => {
   const { content, text, attList } = detail.value
   return { ...detail.value, ...summary.value, content, text, attList }
 })
+const threadTotal = ref(Number(emailStore.contentData.email?.threadCount) || 0)
 const isOwnSent = computed(() => !admin && Number(email.value?.type) === 1)
 const showThread = computed(() => !admin && !!email.value?.emailId && emailStore.contentData.delType !== 'trash')
+const conversationMode = computed(() => showThread.value && threadTotal.value > 1)
 
 async function loadTargetEmail({ deepLink = false } = {}) {
   const source = router.currentRoute.value
@@ -209,6 +220,7 @@ async function loadTargetEmail({ deepLink = false } = {}) {
     emailStore.contentData.showStar = true
     emailStore.contentData.showReply = true
   }
+  threadTotal.value = Number(emailStore.contentData.email?.threadCount ?? detail.value?.threadCount) || 0
   await nextTick()
   updateSenderWrap()
   return true
@@ -321,20 +333,23 @@ function openReply() {
   uiStore.writerRef.openReply(email.value)
 }
 
-async function openThreadMessage(target) {
-  const id = Number(target?.emailId)
-  if (!id || id === email.value?.emailId) return
-  const loaded = await readDetail(id, false)
-  if (!loaded) return
-  const nextDetail = emailStore.openDetail(id, false, userId)
-  if (!nextDetail) return
-  detail.value = nextDetail
+function handleThreadActive(payload) {
+  const target = payload?.summary
+  if (!target?.emailId) return
+  const cached = emailStore.openDetail(target.emailId, false, userId)
+  if (cached || payload.detail) detail.value = cached || payload.detail
   emailStore.contentData.email = {...target}
-  threadOverrideEmailId.value = id
-  await nextTick()
-  scrollbarRef.value?.setScrollTop(0)
-  updateSenderWrap()
-  markCurrentRead()
+  threadOverrideEmailId.value = target.emailId
+}
+
+function handleThreadLoaded(payload = {}) {
+  const count = Number(payload.total)
+  if (Number.isFinite(count) && count >= 0) threadTotal.value = count
+  const ids = (payload.unreadIds || []).filter(id => !emailStore.pendingReads.has(id))
+  if (!ids.length) return
+  setReadState(ids, EmailUnreadEnum.READ, emailRead).then(success => {
+    if (success && payload.threadId) emailStore.markThreadRead(payload.threadId)
+  })
 }
 
 function openForward() {

@@ -7,6 +7,7 @@ import { and, asc, count, desc, eq, gte, inArray, lt, or, sql } from 'drizzle-or
 import BizError from '../error/biz-error';
 import { t } from '../i18n/i18n';
 import threadUtils from '../utils/thread-utils';
+import trackingService from './tracking-service';
 
 const DEFAULT_PAGE_SIZE = 50;
 const MAX_PAGE_SIZE = 100;
@@ -85,6 +86,29 @@ function uniqueChunks(values, size) {
 	const chunks = [];
 	for (let index = 0; index < values.length; index += size) chunks.push(values.slice(index, index + size));
 	return chunks;
+}
+
+function recipientEntries(value) {
+	let parsed = value;
+	if (typeof parsed === 'string') {
+		try {
+			parsed = JSON.parse(parsed);
+		} catch {
+			return [];
+		}
+	}
+	if (!Array.isArray(parsed)) return [];
+	return parsed.map(item => {
+		if (typeof item === 'string') return { address: item, name: '' };
+		return { address: item?.address || item?.email || '', name: item?.name || '' };
+	}).filter(item => threadUtils.normalizeAddress(item.address));
+}
+
+function addThreadParticipant(map, address, name, ownAddresses) {
+	const normalized = threadUtils.normalizeAddress(address);
+	if (!normalized || ownAddresses.has(normalized)) return;
+	const label = String(name || '').trim() || normalized.split('@')[0];
+	if (!map.has(normalized) || (!map.get(normalized) && label)) map.set(normalized, label);
 }
 
 const threadService = {
@@ -357,7 +381,8 @@ const threadService = {
 		return threadUtils.createThreadId();
 	},
 
-	async attachListSummary(c, rows, userId) {
+	async attachListSummary(c, rows, userId, options = {}) {
+		const includeParticipants = Boolean(options.includeParticipants);
 		if (!Array.isArray(rows) || !rows.length) return rows;
 		const threadIds = [...new Set(rows.map(item => item.threadId).filter(Boolean))];
 		if (!threadIds.length) {
@@ -365,34 +390,103 @@ const threadService = {
 				if (Number(item.type) === emailConst.type.SEND || Number(item.type) === emailConst.type.RECEIVE) {
 					item.threadCount = item.threadCount || 1;
 					item.threadOwnReplyCount = item.threadOwnReplyCount || 0;
+					item.threadUnreadCount = item.threadUnreadCount || 0;
+					if (includeParticipants) item.threadParticipants = [];
 				}
 			}
 			return rows;
 		}
 		const db = orm(c);
-		const stats = await db.select({
-			threadId: email.threadId,
-			threadCount: count(),
-			ownReplyCount: sql`sum(case when ${email.type} = ${emailConst.type.SEND} then 1 else 0 end)`
-		}).from(email)
-			.innerJoin(account, eq(account.accountId, email.accountId))
-			.where(and(
-				eq(email.userId, Number(userId) || 0),
-				eq(email.isDel, isDel.NORMAL),
-				eq(account.isDel, isDel.NORMAL),
-				inArray(email.threadId, threadIds)
-			))
-			.groupBy(email.threadId)
-			.all();
+		const numericUserId = Number(userId) || 0;
+		const accessibleThread = and(
+			eq(email.userId, numericUserId),
+			eq(email.isDel, isDel.NORMAL),
+			eq(account.isDel, isDel.NORMAL),
+			inArray(email.threadId, threadIds)
+		);
+		const [stats, participantRows, ownAccounts] = await Promise.all([
+			db.select({
+				threadId: email.threadId,
+				threadCount: count(),
+				ownReplyCount: sql`sum(case when ${email.type} = ${emailConst.type.SEND} then 1 else 0 end)`,
+				unreadCount: sql`sum(case when ${email.unread} = ${emailConst.unread.UNREAD} then 1 else 0 end)`
+			}).from(email)
+				.innerJoin(account, eq(account.accountId, email.accountId))
+				.where(accessibleThread)
+				.groupBy(email.threadId)
+				.all(),
+			includeParticipants
+				? db.select({
+					threadId: email.threadId,
+					type: email.type,
+					name: email.name,
+					subject: email.subject,
+					createTime: email.createTime,
+					sendEmail: email.sendEmail,
+					senderEmail: email.senderEmail,
+					recipient: email.recipient,
+					cc: email.cc,
+					toEmail: email.toEmail
+				}).from(email)
+					.innerJoin(account, eq(account.accountId, email.accountId))
+					.where(accessibleThread)
+					.orderBy(asc(email.emailId))
+					.all()
+				: Promise.resolve([]),
+			includeParticipants
+				? db.select({ email: account.email }).from(account).where(and(
+					eq(account.userId, numericUserId),
+					eq(account.isDel, isDel.NORMAL)
+				)).all()
+				: Promise.resolve([])
+		]);
 		const byThread = new Map(stats.map(item => [item.threadId, {
 			threadCount: Number(item.threadCount) || 0,
-			ownReplyCount: Number(item.ownReplyCount) || 0
+			ownReplyCount: Number(item.ownReplyCount) || 0,
+			unreadCount: Number(item.unreadCount) || 0
 		}]));
+		const participantNames = new Map();
+		const threadRoots = new Map();
+		if (includeParticipants) {
+			const ownAddresses = new Set(ownAccounts.map(item => threadUtils.normalizeAddress(item.email)).filter(Boolean));
+			for (const row of participantRows) {
+				if (!threadRoots.has(row.threadId)) {
+					threadRoots.set(row.threadId, { subject: row.subject, createTime: row.createTime });
+				}
+				if (!participantNames.has(row.threadId)) participantNames.set(row.threadId, new Map());
+				const map = participantNames.get(row.threadId);
+				if (Number(row.type) === emailConst.type.SEND) {
+					const recipients = [...recipientEntries(row.recipient), ...recipientEntries(row.cc)];
+					if (!recipients.length) {
+						for (const address of addressesFrom(row.toEmail)) {
+							addThreadParticipant(map, address, '', ownAddresses);
+						}
+					} else {
+						for (const recipient of recipients) {
+							addThreadParticipant(map, recipient.address, recipient.name, ownAddresses);
+						}
+					}
+				} else {
+					addThreadParticipant(map, row.sendEmail || row.senderEmail, row.name, ownAddresses);
+				}
+			}
+		}
 		for (const item of rows) {
 			if (Number(item.type) !== emailConst.type.SEND && Number(item.type) !== emailConst.type.RECEIVE) continue;
 			const stat = byThread.get(item.threadId);
 			item.threadCount = stat?.threadCount || 1;
 			item.threadOwnReplyCount = stat?.ownReplyCount || 0;
+			item.threadUnreadCount = stat?.unreadCount || 0;
+			if (!item.threadLastEmailId) item.threadLastEmailId = item.emailId;
+			if (includeParticipants) {
+				const names = [...(participantNames.get(item.threadId)?.values() || [])];
+				item.threadParticipants = names.length > 4
+					? [...names.slice(0, 4), `+${names.length - 4}`]
+					: names;
+				const root = threadRoots.get(item.threadId);
+				item.threadRootSubject = root?.subject ?? item.subject;
+				item.threadRootCreateTime = root?.createTime ?? item.createTime;
+			}
 		}
 		return rows;
 	},
@@ -476,6 +570,7 @@ const threadService = {
 			isStar: item.starId != null ? 1 : 0,
 			starId: undefined
 		}));
+		await trackingService.attachListSummary(c, page);
 		const oldest = page[0];
 		return {
 			threadId,

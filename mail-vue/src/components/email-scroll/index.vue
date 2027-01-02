@@ -32,7 +32,7 @@
         <span v-if="type === 'trash' && !firstLoad && settingStore.settings.trashCleanDays > 0" class="trash-cleanup-hint" :class="{ 'has-selection': checkedEmailCount }">
           {{ t('trashCleanupHint', { days: settingStore.settings.trashCleanDays }, settingStore.settings.trashCleanDays) }}
         </span>
-        <span class="email-count" v-if="visibleTotal">{{ $t('emailCount', {total: visibleTotal}) }}</span>
+        <span class="email-count" v-if="visibleTotal">{{ supportsThreadGrouping() ? $t('threadConversationCount', {total: visibleTotal}) : $t('emailCount', {total: visibleTotal}) }}</span>
         <ActionTip v-if="showAccountIcon" :label="t('mailboxList')">
           <Icon class="more-icon icon" width="16" height="16" icon="akar-icons:dot-grid-fill" @click="changeAccountShow"/>
         </ActionTip>
@@ -79,9 +79,13 @@
                   </div>
                   <div v-else></div>
                   <span class="name">
-                    <span>
+                    <span class="name-main">
                       <div class="unread" v-if="isMobile && (readState(item) === EmailUnreadEnum.UNREAD && showUnread) "/>
-                      <slot name="name" :email="item"><span v-html="item.nameHtml"></span></slot>
+                      <span v-if="showThreadLabel(item)" class="display-name" :title="threadLabel(item)">{{ threadLabel(item) }}</span>
+                      <span v-else class="display-name">
+                        <slot name="name" :email="item"><span v-html="item.nameHtml"></span></slot>
+                      </span>
+                      <span v-if="showThreadLabel(item)" class="thread-count" :title="t('threadBadgeTitle', {count: item.threadCount})">{{ item.threadCount }}</span>
                     </span>
                     <span>
                       <Icon v-if="item.isStar" icon="fluent-color:star-16" width="18" height="18"/>
@@ -103,13 +107,12 @@
                       <span v-if="item.code" class="code-tag" @click.stop="copyCode(item.code)">[{{ t('codeLabel') }}{{ item.code }}]</span>
                       <span class="subject-text">
                         <slot name="subject" :email="item" >
-                          <span v-html="item.subjectHtml"></span>
+                          <template v-if="showThreadLabel(item) && item.threadRootSubject != null">
+                            <span>{{ item.threadRootSubject }}</span>
+                          </template>
+                          <span v-else v-html="item.subjectHtml"></span>
                         </slot>
                       </span>
-                      <EmailThreadBadge
-                          v-if="item.threadCount > 1 && !['trash', 'draft', 'all-email'].includes(props.type)"
-                          :count="Number(item.threadCount)"
-                      />
                     </span>
                     <span class="email-content" v-html="item.listHtml"></span>
                   </div>
@@ -307,7 +310,6 @@ import {hasPerm} from '@/perm/perm.js'
 import { UseVirtualList } from '@vueuse/components'
 import { useEventListener, useScroll } from '@vueuse/core'
 import EmailTrackingBadges from '@/components/email-tracking-badges/index.vue'
-import EmailThreadBadge from '@/components/email-thread-badge/index.vue'
 
 const props = defineProps({
   folderId: {type: Number, default: 0},
@@ -475,7 +477,7 @@ onActivated(() => {
 onMounted(() => {
   timer = setInterval(() => {
     emailList.forEach(email => {
-      email.formatCreateTime = fromNow(email.createTime);
+      email.formatCreateTime = fromNow(email.threadRootCreateTime || email.createTime);
     })
   }, 1000 * 60);
 })
@@ -586,6 +588,10 @@ watch(() => emailStore.mailChange, change => {
       return
     }
     if (!folderList.value) return
+    if (supportsThreadGrouping()) {
+      refreshList()
+      return
+    }
     if (props.folderId === change.folderId) {
       refreshList()
     } else if (reqLock || emailList.some(item => ids.includes(item.emailId))) {
@@ -594,7 +600,8 @@ watch(() => emailStore.mailChange, change => {
     return
   }
   if (removesFromList(action)) {
-    deleteEmail(ids)
+    if (supportsThreadGrouping()) refreshList()
+    else deleteEmail(ids)
   } else if (props.type === 'all-email') {
     // 回收站删除可能是逻辑删除或物理删除，重新查询以获取正确的标记和总数。
     if (action === 'trashDelete') refreshList()
@@ -800,6 +807,37 @@ function addItem(email) {
   email = {...email}
   email.formatCreateTime = fromNow(email.createTime);
 
+  // 会话列表模式下，同一会话的新回复只更新原来的最早邮件行，并把它按最新活动移到顶部。
+  if (supportsThreadGrouping() && email.threadId) {
+    const threadIndex = emailList.findIndex(item => item.threadId === email.threadId)
+    if (threadIndex !== -1) {
+      const existing = emailList[threadIndex]
+      existing.threadCount = Number(email.threadCount) || existing.threadCount
+      existing.threadOwnReplyCount = Number(email.threadOwnReplyCount) || existing.threadOwnReplyCount || 0
+      existing.threadUnreadCount = Number(email.threadUnreadCount) || 0
+      if (Array.isArray(email.threadParticipants)) existing.threadParticipants = email.threadParticipants
+      if (email.threadRootSubject != null) existing.threadRootSubject = email.threadRootSubject
+      if (email.threadRootCreateTime) existing.threadRootCreateTime = email.threadRootCreateTime
+      existing.formatCreateTime = fromNow(existing.threadRootCreateTime || existing.createTime)
+      existing.threadLastEmailId = Math.max(
+        Number(existing.threadLastEmailId) || 0,
+        Number(email.threadLastEmailId) || 0,
+        Number(email.emailId) || 0
+      )
+      if (props.type !== 'send') {
+        existing.unread = Number(email.threadUnreadCount) > 0 ? EmailUnreadEnum.UNREAD : EmailUnreadEnum.READ
+      }
+      emailList.splice(threadIndex, 1)
+      if (props.timeSort) emailList.push(existing)
+      else emailList.unshift(existing)
+      if (Number(email.emailId) > (Number(latestEmail.value?.emailId) || 0)) {
+        latestEmail.value = email
+      }
+      notifyThreadAdded(email)
+      return true
+    }
+  }
+
   if (props.timeSort) {
     if (noLoading.value) {
       handleList([email]);
@@ -816,7 +854,8 @@ function addItem(email) {
   }
 
 
-  const index = emailList.findIndex(item => item.emailId < email.emailId)
+  const cursor = threadCursor(email)
+  const index = emailList.findIndex(item => threadCursor(item) < cursor)
 
   if (index !== -1) {
     handleList([email]);
@@ -836,6 +875,24 @@ function addItem(email) {
 
   total.value++
   return true;
+}
+
+function supportsThreadGrouping() {
+  return !['trash', 'draft', 'all-email'].includes(props.type)
+}
+
+function showThreadLabel(item) {
+  return supportsThreadGrouping() && Number(item.threadCount) > 1
+}
+
+function threadLabel(item) {
+  const names = Array.isArray(item.threadParticipants) ? [...item.threadParticipants] : []
+  if (Number(item.threadOwnReplyCount) > 0) names.push(t('threadMe'))
+  return names.length ? names.join(', ') : (item.name || item.sendEmail || '')
+}
+
+function threadCursor(item) {
+  return Number(item?.threadLastEmailId) || Number(item?.emailId) || 0
 }
 
 function notifyThreadAdded(email) {
@@ -939,7 +996,7 @@ function getEmailList(refresh = false) {
 
   if (reqLock) return Promise.resolve(false);
 
-  let emailId = emailList.length > 0 ? emailList.at(-1).emailId : 0;
+  let emailId = emailList.length > 0 ? threadCursor(emailList.at(-1)) : 0;
 
   reqLock = true
 
@@ -1012,6 +1069,9 @@ function getEmailList(refresh = false) {
 function handleList(list) {
   list.forEach(email => {
     email.formatCreateTime = fromNow(email.createTime);
+    if (supportsThreadGrouping() && Number(email.threadCount) > 1 && email.threadRootCreateTime) {
+      email.formatCreateTime = fromNow(email.threadRootCreateTime)
+    }
     email.test = t('received')
     const statusIconMap = {
       0: { icon: 'ic:round-mark-email-read', color: '#51C76B', content: t('received') },
@@ -1326,10 +1386,27 @@ function renderHighlight(value, field) {
           }
         }
 
-        > span:first-child {
+        .name-main {
+          display: flex;
+          align-items: center;
+          min-width: 0;
+          overflow: hidden;
+          white-space: nowrap;
+        }
+
+        .display-name {
+          min-width: 0;
           overflow: hidden;
           white-space: nowrap;
           text-overflow: ellipsis;
+        }
+
+        .thread-count {
+          flex: none;
+          margin-left: 6px;
+          font-size: 12px;
+          font-weight: 500;
+          color: var(--el-text-color-secondary);
         }
 
         .name-skeleton {

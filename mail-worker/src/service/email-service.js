@@ -2,7 +2,7 @@ import orm from '../entity/orm';
 import email from '../entity/email';
 import { emailListColumns } from '../lib/email-list-columns';
 import { attConst, emailConst, isDel, settingConst } from '../const/entity-const';
-import { getTableColumns, isNull, and, desc, eq, gt, inArray, notInArray, lt, count, asc, sql, or, like, lte, gte } from 'drizzle-orm';
+import { getTableColumns, isNull, and, desc, eq, gt, inArray, notInArray, lt, count, asc, sql, or, like, lte, gte, min as sqlMin, max as sqlMax } from 'drizzle-orm';
 import { star } from '../entity/star';
 import settingService from './setting-service';
 import accountService from './account-service';
@@ -109,73 +109,100 @@ const emailService = {
 		const filters = this.emailListFilters({
 			userId, accountId, type, allReceive, trash, folderId, text, searchType, startDate, endDate
 		});
-		// 回收站按创建时间倒序翻页，同一秒创建的邮件用 ID 区分。
-		let cursor;
-		if (trash && emailId && params.createTime) {
-			cursor = sql`(${email.createTime}, ${email.emailId}) < (${params.createTime}, ${emailId})`;
-		} else if (!trash && emailId) {
-			cursor = timeSort ? gt(email.emailId, emailId) : lt(email.emailId, emailId);
-		}
-
-		// 回收站按当前页的邮件逐条查星标，避免关联星标表改变创建时间索引的扫描顺序。
-		const starFilter = and(eq(star.emailId, email.emailId), eq(star.userId, userId));
-		const starId = trash
-			? sql`(select ${star.starId} from ${star} where ${starFilter} limit 1)`
-			: star.starId;
 		const db = orm(c);
 		await threadService.backfillUser(c, userId);
-		const query = db
-			.select({
-				...emailListColumns,
-				starId
-			})
-			.from(email)
-			.innerJoin(account, eq(account.accountId, email.accountId))
-			.where(and(...filters, cursor));
+		const starFilter = and(eq(star.emailId, email.emailId), eq(star.userId, userId));
+		let rows = [];
+		let totalRow = null;
+		let latestRows = [];
 
 		if (trash) {
-			query.orderBy(desc(email.createTime), desc(email.emailId));
-		} else {
-			query.leftJoin(star, starFilter);
-			query.orderBy(timeSort ? asc(email.emailId) : desc(email.emailId));
-		}
-
-		const listQuery = query.limit(size);
-		const queries = [listQuery];
-		if (!cursor) {
-			queries.push(db.select({ total: count() }).from(email)
+			// 回收站保持逐封视图，按创建时间和 ID 倒序翻页。
+			let cursor;
+			if (emailId && params.createTime) {
+				cursor = sql`(${email.createTime}, ${email.emailId}) < (${params.createTime}, ${emailId})`;
+			}
+			const starId = sql`(select ${star.starId} from ${star} where ${starFilter} limit 1)`;
+			const query = db.select({ ...emailListColumns, starId }).from(email)
 				.innerJoin(account, eq(account.accountId, email.accountId))
-				.where(and(...filters)));
+				.where(and(...filters, cursor))
+				.orderBy(desc(email.createTime), desc(email.emailId))
+				.limit(size);
+			const tasks = [query.all()];
+			if (!emailId) {
+				tasks.push(db.select({ total: count() }).from(email)
+					.innerJoin(account, eq(account.accountId, email.accountId))
+					.where(and(...filters)).get());
+			}
+			[rows, totalRow] = await Promise.all(tasks);
+		} else {
+			// 每个会话只在列表中显示最早的一封，并按会话内最新邮件的 ID 排序和翻页。
+			const threadKey = sql`coalesce(nullif(${email.threadId}, ''), 'email:' || ${email.emailId})`;
+			const lastEmailId = sqlMax(email.emailId);
+			const groupedQuery = db.select({
+				representativeId: sqlMin(email.emailId),
+				lastEmailId
+			}).from(email)
+				.innerJoin(account, eq(account.accountId, email.accountId))
+				.where(and(...filters))
+				.groupBy(threadKey)
+				.having(emailId ? (timeSort ? gt(lastEmailId, emailId) : lt(lastEmailId, emailId)) : undefined)
+				.orderBy(timeSort ? asc(lastEmailId) : desc(lastEmailId))
+				.limit(size);
 
-			// 只有默认收发件箱需要增量收信的最新邮件 ID。
-			if (defaultMailbox) {
-				queries.push(db.select({
-					emailId: email.emailId,
-					accountId: email.accountId,
-					userId: email.userId,
-				}).from(email).where(and(
-					eq(email.userId, userId),
-					eq(email.type, type),
-					eq(email.folderId, 0),
-					eq(email.isDel, isDel.NORMAL),
-					allReceive ? undefined : eq(email.accountId, accountId)
-				)).orderBy(desc(email.emailId)).limit(1));
+			const tasks = [groupedQuery.all()];
+			if (!emailId) {
+				tasks.push(db.select({ total: sql`count(distinct ${threadKey})` }).from(email)
+					.innerJoin(account, eq(account.accountId, email.accountId))
+					.where(and(...filters)).get());
+				if (defaultMailbox) {
+					tasks.push(db.select({
+						emailId: email.emailId,
+						accountId: email.accountId,
+						userId: email.userId,
+					}).from(email).where(and(
+						eq(email.userId, userId),
+						eq(email.type, type),
+						eq(email.folderId, 0),
+						eq(email.isDel, isDel.NORMAL),
+						allReceive ? undefined : eq(email.accountId, accountId)
+					)).orderBy(desc(email.emailId)).limit(1).all());
+				}
+			}
+			const [groups, totals, latest] = await Promise.all(tasks);
+			totalRow = totals || null;
+			latestRows = latest || [];
+			if (groups.length) {
+				const representativeIds = groups.map(group => Number(group.representativeId));
+				const representativeRows = await db.select({
+					...emailListColumns,
+					starId: star.starId
+				}).from(email)
+					.innerJoin(account, eq(account.accountId, email.accountId))
+					.leftJoin(star, starFilter)
+					.where(and(eq(email.userId, userId), inArray(email.emailId, representativeIds)))
+					.all();
+				const byId = new Map(representativeRows.map(item => [item.emailId, item]));
+				rows = groups.map(group => {
+					const row = byId.get(Number(group.representativeId));
+					return row ? { ...row, threadLastEmailId: Number(group.lastEmailId) } : null;
+				}).filter(Boolean);
 			}
 		}
 
-		const [rows, totals, latest] = cursor ? [await listQuery.all()] : await db.batch(queries);
 		await this.fillMissingSummaries(c, rows);
 		await trackingService.attachListSummary(c, rows);
-		await threadService.attachListSummary(c, rows, userId);
+		await threadService.attachListSummary(c, rows, userId, { includeParticipants: true });
 		const list = rows.map(item => ({
 			...item,
-			isStar: item.starId != null ? 1 : 0
+			isStar: item.starId != null ? 1 : 0,
+			unread: !trash && Number(item.threadUnreadCount) > 0 ? emailConst.unread.UNREAD : item.unread
 		}));
 
-		if (cursor) return { list };
-		const total = totals[0].total;
+		if (emailId) return { list };
+		const total = Number(totalRow?.total) || 0;
 		if (!defaultMailbox) return { list, total };
-		const latestEmail = latest[0] ?? { emailId: 0, accountId, userId };
+		const latestEmail = latestRows[0] ?? { emailId: 0, accountId, userId };
 		return { list, total, latestEmail };
 	},
 
@@ -183,6 +210,7 @@ const emailService = {
 	async message(c, id, { userId, admin = false }) {
 		const emailId = Number(id);
 		if (!Number.isSafeInteger(emailId) || emailId <= 0) throw new BizError(t('mailNotFound'), 404);
+		if (!admin) await threadService.backfillUser(c, userId);
 		const db = orm(c);
 		const match = eq(email.emailId, emailId);
 		const item = admin
@@ -193,6 +221,7 @@ const emailService = {
 					eq(account.isDel, isDel.NORMAL), inArray(email.isDel, [isDel.NORMAL, emailConst.TRASH])))
 				.get();
 		if (!item) throw new BizError(t('mailNotFound'), 404);
+		if (!admin) await threadService.attachListSummary(c, [item], userId, { includeParticipants: true });
 		item.attList = await attService.selectByEmailIds(c, [emailId]);
 		return item;
 	},
@@ -901,7 +930,7 @@ const emailService = {
 			await c.env.kv.put(kvConst.SEND_DAY_COUNT + dateStr, JSON.stringify(daySendTotal), { expirationTtl: 60 * 60 * 24 });
 		}
 
-		await threadService.attachListSummary(c, [emailResult], userId);
+		await threadService.attachListSummary(c, [emailResult], userId, { includeParticipants: true });
 		return emailResult;
 	},
 
@@ -1570,7 +1599,7 @@ const emailService = {
 			.limit(50);
 
 		await this.fillMissingSummaries(c, list);
-		await threadService.attachListSummary(c, list, userId);
+		await threadService.attachListSummary(c, list, userId, { includeParticipants: true });
 		return list;
 	},
 

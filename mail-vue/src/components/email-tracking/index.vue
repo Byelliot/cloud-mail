@@ -122,6 +122,10 @@ const props = defineProps({
   emailId: {
     type: Number,
     required: true
+  },
+  defaultCollapsed: {
+    type: Boolean,
+    default: false
   }
 })
 
@@ -129,7 +133,7 @@ const { t } = useI18n()
 const data = ref(null)
 const loading = ref(true)
 const loadError = ref(false)
-const expanded = ref(true)
+const expanded = ref(!props.defaultCollapsed)
 let requestVersion = 0
 let active = true
 
@@ -157,7 +161,7 @@ async function load() {
     const result = await emailTracking(emailId)
     if (!active || version !== requestVersion) return
     data.value = result
-    expanded.value = true
+    expanded.value = !props.defaultCollapsed
   } catch {
     if (!active || version !== requestVersion) return
     loadError.value = true

@@ -13,6 +13,7 @@ export const emailTrackingLink = sqliteTable('email_tracking_link', {
 	linkId: text('link_id').primaryKey(),
 	emailId: integer('email_id').notNull(),
 	originalUrl: text('original_url').notNull(),
+	linkText: text('link_text').default('').notNull(),
 	createTime: text('create_time').default(sql`CURRENT_TIMESTAMP`).notNull()
 });
 

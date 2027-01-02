@@ -571,6 +571,7 @@ const zh = {
     emailTrackingUnknownDevice: '未知设备',
     emailTrackingUnknownIp: '未知 IP',
     emailTrackingTarget: '目标链接',
+    emailTrackingLinkText: '链接文字',
     emailTrackingAccuracyNote: '打开和点击数据为近似统计，可能包含邮件客户端预加载或安全扫描。',
 }
 export default zh

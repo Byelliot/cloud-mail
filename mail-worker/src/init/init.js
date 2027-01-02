@@ -20,6 +20,16 @@ const dbInit = {
 		await this.v3_9DB(c);
 		await this.v3_10DB(c);
 		await this.v3_11DB(c);
+		await this.v3_12DB(c);
+	},
+
+	// 3.12 记录追踪链接的展示文字，用于区分同一封邮件中的多个链接。
+	async v3_12DB(c) {
+		try {
+			await c.env.db.prepare(`ALTER TABLE email_tracking_link ADD COLUMN link_text TEXT NOT NULL DEFAULT ''`).run();
+		} catch (error) {
+			this.handleMigrationError(error);
+		}
 	},
 
 	// 3.11 增加外发邮件打开与链接点击追踪。
@@ -37,6 +47,7 @@ const dbInit = {
 					link_id TEXT PRIMARY KEY NOT NULL,
 					email_id INTEGER NOT NULL,
 					original_url TEXT NOT NULL,
+					link_text TEXT NOT NULL DEFAULT '',
 					create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 				)`),
 				c.env.db.prepare(`CREATE TABLE IF NOT EXISTS email_tracking_event (

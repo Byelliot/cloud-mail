@@ -571,6 +571,7 @@ const en = {
     emailTrackingUnknownDevice: 'Unknown device',
     emailTrackingUnknownIp: 'Unknown IP',
     emailTrackingTarget: 'Target URL',
+    emailTrackingLinkText: 'Link text',
     emailTrackingAccuracyNote: 'Open and click data is approximate and may include email client prefetching or security scanners.',
 }
 

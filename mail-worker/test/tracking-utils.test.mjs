@@ -24,8 +24,8 @@ test('validates tracking tokens, link ids, and base urls', () => {
 	assert.equal(normalizeTrackingBaseUrl(''), '');
 });
 
-test('rewrites http links, deduplicates targets, and appends a tracking pixel', () => {
-	const ids = ['111111111111111111111111', '222222222222222222222222'];
+test('rewrites every html link occurrence and appends a tracking pixel', () => {
+	const ids = ['111111111111111111111111', '222222222222222222222222', '333333333333333333333333'];
 	let index = 0;
 	const html = [
 		'<html><body>',
@@ -43,12 +43,14 @@ test('rewrites http links, deduplicates targets, and appends a tracking pixel', 
 
 	assert.match(draft.token, /^[0-9a-f]{36}$/);
 	assert.deepEqual(draft.links, [
-		{ linkId: ids[0], originalUrl: 'https://example.com/a?x=1&y=2' },
-		{ linkId: ids[1], originalUrl: 'http://example.org/b' }
+		{ linkId: ids[0], originalUrl: 'https://example.com/a?x=1&y=2', linkText: 'A' },
+		{ linkId: ids[1], originalUrl: 'http://example.org/b', linkText: 'B' },
+		{ linkId: ids[2], originalUrl: 'https://example.com/a?x=1&y=2', linkText: 'A again' }
 	]);
 	assert.match(draft.trackedHtml, new RegExp(`href="https://mail\\.example\\.com/api/track/click/${draft.token}/${ids[0]}"`));
 	assert.match(draft.trackedHtml, new RegExp(`href="https://mail\\.example\\.com/api/track/click/${draft.token}/${ids[1]}"`));
-	assert.equal((draft.trackedHtml.match(new RegExp(ids[0], 'g')) || []).length, 2);
+	assert.match(draft.trackedHtml, new RegExp(`href="https://mail\\.example\\.com/api/track/click/${draft.token}/${ids[2]}"`));
+	assert.equal((draft.trackedHtml.match(/\/api\/track\/click\//g) || []).length, 3);
 	assert.match(draft.trackedHtml, /<a href="mailto:test@example\.com">mail<\/a>/);
 	assert.match(draft.trackedHtml, /<a href="#top">top<\/a>/);
 	assert.match(draft.trackedHtml, /<a href="javascript:alert\(1\)">js<\/a>/);
@@ -69,4 +71,49 @@ test('rewrites fragments without a body and skips already-tracked links', () => 
 	assert.match(draft.trackedHtml, /<img src="https:\/\/mail\.example\.com\/api\/track\/open\/[0-9a-f]+\.gif"/);
 	assert.equal(createTrackingDraft('<p>plain</p>', ''), null);
 	assert.equal(createTrackingDraft('', base), null);
+});
+
+test('turns bare urls outside anchors into tracked links without touching tags or raw text', () => {
+	const ids = [
+		'111111111111111111111111',
+		'222222222222222222222222',
+		'333333333333333333333333',
+		'444444444444444444444444',
+		'555555555555555555555555'
+	];
+	let index = 0;
+	const html = [
+		'<div title="https://not-a-link.example/attr">',
+		'<p>First https://example.org/docs?q=1&amp;lang=zh, then https://example.org/two.</p>',
+		'<p><a href="https://example.org/in-anchor">https://example.org/inside-anchor-text</a></p>',
+		'<script>const url = "https://example.org/in-script";</script>',
+		'<!-- https://example.org/in-comment -->',
+		'<p>中文链接（https://example.org/三）和 https://example.org/end</p>',
+		'</div>'
+	].join('');
+	const draft = createTrackingDraft(html, 'https://mail.example.com', {
+		createLinkId: () => ids[index++]
+	});
+
+	assert.deepEqual(draft.links.map(link => link.originalUrl), [
+		'https://example.org/in-anchor',
+		'https://example.org/docs?q=1&lang=zh',
+		'https://example.org/two',
+		'https://example.org/%E4%B8%89',
+		'https://example.org/end'
+	]);
+	assert.deepEqual(draft.links.map(link => link.linkText), [
+		'https://example.org/inside-anchor-text',
+		'https://example.org/docs?q=1&lang=zh',
+		'https://example.org/two',
+		'https://example.org/三',
+		'https://example.org/end'
+	]);
+	assert.match(draft.trackedHtml, /title="https:\/\/not-a-link\.example\/attr"/);
+	assert.match(draft.trackedHtml, /<a href="https:\/\/mail\.example\.com\/api\/track\/click\/[^"]+">https:\/\/example\.org\/docs\?q=1&amp;lang=zh<\/a>,/);
+	assert.match(draft.trackedHtml, /<a href="https:\/\/mail\.example\.com\/api\/track\/click\/[^"]+">https:\/\/example\.org\/two<\/a>\./);
+	assert.match(draft.trackedHtml, /https:\/\/example\.org\/inside-anchor-text<\/a>/);
+	assert.match(draft.trackedHtml, /const url = "https:\/\/example\.org\/in-script";/);
+	assert.match(draft.trackedHtml, /<!-- https:\/\/example\.org\/in-comment -->/);
+	assert.match(draft.trackedHtml, /（<a href="https:\/\/mail\.example\.com\/api\/track\/click\/[^"]+">https:\/\/example\.org\/三<\/a>）/);
 });

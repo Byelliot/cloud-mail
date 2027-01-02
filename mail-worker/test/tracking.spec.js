@@ -73,14 +73,24 @@ describe('email tracking storage and public endpoints', () => {
 		expect(tables.results.map(row => row.name)).toEqual(expect.arrayContaining([
 			'email_tracking', 'email_tracking_link', 'email_tracking_event'
 		]));
+		const linkColumns = (await env.db.prepare('PRAGMA table_info(email_tracking_link)').all()).results.map(row => row.name);
+		expect(linkColumns).toContain('link_text');
 
 		const userId = await insertUser('owner@example.com');
 		const accountId = await insertAccount(userId, 'owner@example.com');
 		const emailId = await insertEmail({ userId, accountId });
 		const draft = trackingService.createDraft(
-			'<p><a href="https://example.org/page?x=1">Visit</a></p>',
+			[
+				'<p><a href="https://example.org/first">First link</a></p>',
+				'<p><a href="https://example.org/second">Second link</a></p>',
+				'<p>Plain URL https://example.org/plain.</p>'
+			].join(''),
 			'https://mail.example.com'
 		);
+		expect(draft.links).toHaveLength(3);
+		expect(draft.links.map(link => link.linkText)).toEqual([
+			'First link', 'Second link', 'https://example.org/plain'
+		]);
 		await trackingService.saveDraft({
 			env
 		}, { emailId, userId, baseUrl: 'https://mail.example.com', draft });
@@ -95,14 +105,24 @@ describe('email tracking storage and public endpoints', () => {
 		expect((await pixelResponse.arrayBuffer()).byteLength).toBeGreaterThan(30);
 
 		const clickResponse = await SELF.fetch(
-			`https://mail.example.com/api/track/click/${draft.token}/${draft.links[0].linkId}`,
+			`https://mail.example.com/api/track/click/${draft.token}/${draft.links[1].linkId}`,
 			{
 				redirect: 'manual',
 				headers: { 'cf-connecting-ip': '198.51.100.11', 'user-agent': MOBILE_UA }
 			}
 		);
 		expect(clickResponse.status).toBe(302);
-		expect(clickResponse.headers.get('location')).toBe('https://example.org/page?x=1');
+		expect(clickResponse.headers.get('location')).toBe('https://example.org/second');
+
+		const plainClickResponse = await SELF.fetch(
+			`https://mail.example.com/api/track/click/${draft.token}/${draft.links[2].linkId}`,
+			{
+				redirect: 'manual',
+				headers: { 'cf-connecting-ip': '198.51.100.12', 'user-agent': MOBILE_UA }
+			}
+		);
+		expect(plainClickResponse.status).toBe(302);
+		expect(plainClickResponse.headers.get('location')).toBe('https://example.org/plain');
 
 		// Malformed tokens never create records and redirects stay closed.
 		const invalidClick = await SELF.fetch(
@@ -117,8 +137,8 @@ describe('email tracking storage and public endpoints', () => {
 			tracked: true,
 			emailId,
 			openCount: 1,
-			clickCount: 1,
-			uniqueVisitors: 2
+			clickCount: 2,
+			uniqueVisitors: 3
 		});
 		expect(tracking.opens[0]).toMatchObject({
 			eventType: 'open',
@@ -127,12 +147,22 @@ describe('email tracking storage and public endpoints', () => {
 		});
 		expect(tracking.opens[0].createTime).toBeTruthy();
 		expect(tracking.opens[0].browser).toContain('Chrome');
-		expect(tracking.clicks[0]).toMatchObject({
+		const secondClick = tracking.clicks.find(item => item.url === 'https://example.org/second');
+		expect(secondClick).toMatchObject({
 			eventType: 'click',
-			url: 'https://example.org/page?x=1',
+			linkId: draft.links[1].linkId,
+			url: 'https://example.org/second',
+			linkText: 'Second link',
 			ip: '198.51.100.11',
 			userAgent: MOBILE_UA
 		});
+		const plainClick = tracking.clicks.find(item => item.url === 'https://example.org/plain');
+		expect(plainClick).toMatchObject({
+			linkId: draft.links[2].linkId,
+			linkText: 'https://example.org/plain',
+			ip: '198.51.100.12'
+		});
+		expect(tracking.clicks.find(item => item.url === 'https://example.org/first')).toBeUndefined();
 
 		await expect(trackingService.getEmailTracking(c, emailId, userId + 1000)).rejects.toThrow();
 		await env.db.prepare('UPDATE email SET type = ? WHERE email_id = ?')
@@ -202,7 +232,7 @@ describe('automatic tracking injection on send', () => {
 			ccEmail: [],
 			bccEmail: [],
 			text: 'Hello',
-			content: '<p>Open <a href="https://example.org/docs?q=1">docs</a></p>',
+			content: '<p>Open <a href="https://example.org/docs?q=1">docs</a> or https://example.org/plain-path</p>',
 			subject: 'Internal tracked email',
 			attachments: []
 		}, senderId);
@@ -217,10 +247,13 @@ describe('automatic tracking injection on send', () => {
 
 		const trackingRecord = await env.db.prepare('SELECT token FROM email_tracking WHERE email_id = ?').bind(sentId).first();
 		expect(trackingRecord?.token).toMatch(/^[0-9a-f]{36}$/);
-		const linkRecord = await env.db.prepare(
-			'SELECT original_url FROM email_tracking_link WHERE email_id = ?'
-		).bind(sentId).first();
-		expect(linkRecord.original_url).toBe('https://example.org/docs?q=1');
+		const linkRecords = await env.db.prepare(
+			'SELECT original_url, link_text FROM email_tracking_link WHERE email_id = ? ORDER BY rowid'
+		).bind(sentId).all();
+		expect(linkRecords.results).toEqual([
+			{ original_url: 'https://example.org/docs?q=1', link_text: 'docs' },
+			{ original_url: 'https://example.org/plain-path', link_text: 'https://example.org/plain-path' }
+		]);
 
 		const inbox = await env.db.prepare(
 			'SELECT content FROM email WHERE user_id = ? AND type = ? ORDER BY email_id DESC LIMIT 1'

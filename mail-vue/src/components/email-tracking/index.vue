@@ -86,6 +86,10 @@
                   <span class="event-time">{{ formatTime(item.createTime) }}</span>
                   <span class="event-ip">{{ item.ip || t('emailTrackingUnknownIp') }}</span>
                 </div>
+                <div v-if="item.linkText && item.linkText !== item.url" class="event-target">
+                  <span class="target-label">{{ t('emailTrackingLinkText') }}</span>
+                  <span class="target-text">{{ item.linkText }}</span>
+                </div>
                 <div v-if="item.url" class="event-target">
                   <span class="target-label">{{ t('emailTrackingTarget') }}</span>
                   <span class="target-url">{{ item.url }}</span>
@@ -430,6 +434,11 @@ onBeforeUnmount(() => {
 .target-url {
   color: var(--el-color-primary);
   word-break: break-all;
+}
+
+.target-text {
+  color: var(--el-text-color-primary);
+  word-break: break-word;
 }
 
 .event-ua {

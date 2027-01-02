@@ -64,8 +64,8 @@ const trackingService = {
 		for (const link of draft.links) {
 			statements.push(
 				c.env.db.prepare(
-					'INSERT INTO email_tracking_link (link_id, email_id, original_url, create_time) VALUES (?, ?, ?, ?)'
-				).bind(link.linkId, emailId, link.originalUrl, now)
+					'INSERT INTO email_tracking_link (link_id, email_id, original_url, link_text, create_time) VALUES (?, ?, ?, ?, ?)'
+				).bind(link.linkId, emailId, link.originalUrl, link.linkText || '', now)
 			);
 		}
 		await c.env.db.batch(statements);
@@ -168,14 +168,18 @@ const trackingService = {
 				.where(eq(emailTrackingLink.emailId, emailId))
 				.all()
 		]);
-		const linkMap = new Map(links.map(link => [link.linkId, link.originalUrl]));
+		const linkMap = new Map(links.map(link => [link.linkId, {
+			url: link.originalUrl,
+			text: link.linkText || ''
+		}]));
 		const formatted = events.map(event => {
 			const parsed = parseUserAgent(event.userAgent);
 			return {
 				eventId: event.eventId,
 				eventType: event.eventType,
 				linkId: event.linkId || null,
-				url: event.linkId ? linkMap.get(event.linkId) || '' : '',
+				url: event.linkId ? linkMap.get(event.linkId)?.url || '' : '',
+				linkText: event.linkId ? linkMap.get(event.linkId)?.text || '' : '',
 				ip: event.ip,
 				userAgent: event.userAgent,
 				browser: parsed.browser,

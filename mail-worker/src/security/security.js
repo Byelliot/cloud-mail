@@ -17,6 +17,7 @@ const exclude = [
 	'/setting/websiteConfig',
 	'/webhooks',
 	'/telegram',
+	'/track',
 	'/test',
 	'/oauth'
 ];

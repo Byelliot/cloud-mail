@@ -92,6 +92,7 @@
             </div>
           </div>
         </div>
+        <EmailTracking v-if="isOwnSent && email.emailId" :key="email.emailId" :email-id="email.emailId"/>
       </div>
     </el-scrollbar>
     <el-image-viewer
@@ -107,6 +108,7 @@ import {recipients} from '@/utils/mail-recipients.js'
 import ActionTip from '@/components/email-scroll/action-tip.vue'
 import {hasPerm} from '@/perm/perm.js'
 import ShadowHtml from '@/components/shadow-html/index.vue'
+import EmailTracking from '@/components/email-tracking/index.vue'
 import {computed, reactive, ref, watch, onMounted, onUnmounted, nextTick} from "vue";
 import {useRoute, useRouter} from 'vue-router'
 import FolderMenu from '@/components/email-scroll/folder-menu.vue'
@@ -163,6 +165,7 @@ const email = computed(() => {
   const { content, text, attList } = detail.value
   return { ...detail.value, ...summary.value, content, text, attList }
 })
+const isOwnSent = computed(() => !admin && Number(email.value?.type) === 1)
 
 async function loadTargetEmail({ deepLink = false } = {}) {
   const source = router.currentRoute.value

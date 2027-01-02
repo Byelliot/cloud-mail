@@ -19,6 +19,42 @@ const dbInit = {
 		await this.v3_8DB(c);
 		await this.v3_9DB(c);
 		await this.v3_10DB(c);
+		await this.v3_11DB(c);
+	},
+
+	// 3.11 增加外发邮件打开与链接点击追踪。
+	async v3_11DB(c) {
+		try {
+			await c.env.db.batch([
+				c.env.db.prepare(`CREATE TABLE IF NOT EXISTS email_tracking (
+					email_id INTEGER PRIMARY KEY NOT NULL,
+					user_id INTEGER NOT NULL,
+					token TEXT NOT NULL UNIQUE,
+					base_url TEXT NOT NULL DEFAULT '',
+					create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+				)`),
+				c.env.db.prepare(`CREATE TABLE IF NOT EXISTS email_tracking_link (
+					link_id TEXT PRIMARY KEY NOT NULL,
+					email_id INTEGER NOT NULL,
+					original_url TEXT NOT NULL,
+					create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+				)`),
+				c.env.db.prepare(`CREATE TABLE IF NOT EXISTS email_tracking_event (
+					event_id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+					email_id INTEGER NOT NULL,
+					link_id TEXT,
+					event_type TEXT NOT NULL CHECK (event_type IN ('open', 'click')),
+					ip TEXT NOT NULL DEFAULT '',
+					user_agent TEXT NOT NULL DEFAULT '',
+					create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+				)`),
+				c.env.db.prepare('CREATE INDEX IF NOT EXISTS idx_email_tracking_user ON email_tracking(user_id, email_id)'),
+				c.env.db.prepare('CREATE INDEX IF NOT EXISTS idx_email_tracking_link_email ON email_tracking_link(email_id)'),
+				c.env.db.prepare('CREATE INDEX IF NOT EXISTS idx_email_tracking_event_email ON email_tracking_event(email_id, create_time)')
+			]);
+		} catch (error) {
+			this.handleMigrationError(error);
+		}
 	},
 
 	// 3.10 增加收信规则，并记录定时移入回收站时间与自动回复标记。

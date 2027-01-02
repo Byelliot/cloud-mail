@@ -31,6 +31,7 @@ import { notifyNewMailWebPushFromContext } from './web-push-service';
 import barkService from './bark-service';
 import proxyService from './proxy-service';
 import mailRuleService from './mail-rule-service';
+import trackingService from './tracking-service';
 
 const EMAIL_LIST_TEXT_LEN = 200;
 
@@ -456,7 +457,8 @@ const emailService = {
 		ccEmail.forEach(address => takenAddress.add(address.toLowerCase()));
 		bccEmail = bccEmail.filter(address => !takenAddress.has(address.toLowerCase()));
 
-		const { resendTokens, r2Domain, send, domainList } = await settingService.query(c);
+		const { resendTokens, r2Domain, send, domainList, customDomain } = await settingService.query(c);
+		const trackingBaseUrl = autoReply ? '' : trackingService.resolveBaseUrl(c, customDomain);
 
 		// 引用正文里的 /proxy?url= 还原成原始外链再发。
 		content = proxyService.restoreHtml(content);
@@ -593,7 +595,7 @@ const emailService = {
 		// sendParams 用于渠道请求，saveParams 保留保存记录所需的账号、权限和附件数据。
 		const recipientNames = await this.latestSenderNames(c, [...receiveEmail, ...ccEmail, ...bccEmail]);
 		const context = {
-			separate, allInternal, useCloudflareEmail, resendToken, sendParams,
+			separate, allInternal, useCloudflareEmail, resendToken, sendParams, trackingBaseUrl,
 			saveParams: {
 				accountId, userId, name, subject, text, html,
 				sendEmail: accountRow.email,
@@ -645,28 +647,36 @@ const emailService = {
 	},
 
 	// 站内发送：普通发送共用一条发件记录，分开发送则每人一条，再写入站内收件箱。
-	async *sendInternal(c, { separate, sendParams, saveParams }) {
+	async *sendInternal(c, { separate, sendParams, saveParams, trackingBaseUrl }) {
 		const recipientGroups = separate
 			? sendParams.receiveEmail.map(address => [address])
 			: [sendParams.receiveEmail];
 		for (const receiveEmail of recipientGroups) {
 			const emailResult = await this.saveSentEmail(c, { ...saveParams, receiveEmail });
+			const trackingDraft = this.createTrackingDraft(emailResult.content, trackingBaseUrl);
+			await this.saveTrackingDraft(c, emailResult.emailId, saveParams.userId, trackingBaseUrl, trackingDraft);
 			const inboxAddresses = [...receiveEmail, ...sendParams.ccEmail, ...sendParams.bccEmail];
-			const emailRowList = await this.HandleOnSiteEmail(c, inboxAddresses, emailResult, emailResult.attList);
+			const inboxEmail = trackingDraft ? { ...emailResult, content: trackingDraft.trackedHtml } : emailResult;
+			const emailRowList = await this.HandleOnSiteEmail(c, inboxAddresses, inboxEmail, emailResult.attList);
 			await this.forwardOnSiteEmail(c, emailRowList, { sendParams: { ...sendParams, receiveEmail } });
 			yield { emails: [emailResult] };
 		}
 	},
 
 	// CF 发送：普通发送一次提交所有收件人，分开发送逐人调用并保存结果。
-	async *sendCloudflare(c, { separate, sendParams, saveParams }) {
+	async *sendCloudflare(c, { separate, sendParams, saveParams, trackingBaseUrl }) {
 		const recipientGroups = separate
 			? sendParams.receiveEmail.map(address => [address])
 			: [sendParams.receiveEmail];
 		for (const receiveEmail of recipientGroups) {
 			let result;
+			const trackingDraft = this.createTrackingDraft(sendParams.html, trackingBaseUrl);
 			try {
-				result = await this.sendByCloudflareEmail(c, { ...sendParams, receiveEmail });
+				result = await this.sendByCloudflareEmail(c, {
+					...sendParams,
+					receiveEmail,
+					html: trackingDraft ? trackingDraft.trackedHtml : sendParams.html
+				});
 			} catch (error) {
 				if (!separate) throw error;
 				// 分开发送遇到渠道错误即停止，已成功的记录由入口汇总。
@@ -676,12 +686,13 @@ const emailService = {
 			const emailResult = await this.saveSentEmail(c, {
 				...saveParams, receiveEmail, providerId: result.data.id
 			});
+			await this.saveTrackingDraft(c, emailResult.emailId, saveParams.userId, trackingBaseUrl, trackingDraft);
 			yield { emails: [emailResult] };
 		}
 	},
 
 	// Resend 分开发送一次最多提交 100 封独立邮件，普通发送仍调用单封接口。
-	async *sendResend(c, { separate, resendToken, sendParams, saveParams }) {
+	async *sendResend(c, { separate, resendToken, sendParams, saveParams, trackingBaseUrl }) {
 		if (separate && sendParams.receiveEmail.length > 100) {
 			throw new BizError(t('resendRecipientLimit'));
 		}
@@ -690,10 +701,22 @@ const emailService = {
 			throw new BizError(t('resendSeparateAttachments'));
 		}
 		let result;
+		let trackingDraft = null;
+		let trackingDrafts = [];
 		try {
-			result = separate
-				? await this.sendBatchByResend(resendToken, sendParams)
-				: await this.sendByResend(resendToken, sendParams);
+			if (separate) {
+				trackingDrafts = sendParams.receiveEmail.map(() => this.createTrackingDraft(sendParams.html, trackingBaseUrl));
+				result = await this.sendBatchByResend(
+					resendToken,
+					sendParams,
+					trackingDrafts.map(draft => draft ? draft.trackedHtml : sendParams.html)
+				);
+			} else {
+				trackingDraft = this.createTrackingDraft(sendParams.html, trackingBaseUrl);
+				result = await this.sendByResend(resendToken, trackingDraft
+					? { ...sendParams, html: trackingDraft.trackedHtml }
+					: sendParams);
+			}
 		} catch (error) {
 			if (!separate) throw error;
 			yield { error: { message: error.message } };
@@ -710,12 +733,40 @@ const emailService = {
 			}))
 			: [{ receiveEmail: sendParams.receiveEmail, id: result.data?.id }];
 		const emails = [];
-		for (const item of items) {
-			emails.push(await this.saveSentEmail(c, {
+		for (let index = 0; index < items.length; index++) {
+			const item = items[index];
+			const emailResult = await this.saveSentEmail(c, {
 				...saveParams, receiveEmail: item.receiveEmail, providerId: item.id
-			}));
+			});
+			await this.saveTrackingDraft(
+				c,
+				emailResult.emailId,
+				saveParams.userId,
+				trackingBaseUrl,
+				separate ? trackingDrafts[index] : trackingDraft
+			);
+			emails.push(emailResult);
 		}
 		yield { emails };
+	},
+
+	createTrackingDraft(html, trackingBaseUrl) {
+		if (!html || !trackingBaseUrl) return null;
+		try {
+			return trackingService.createDraft(html, trackingBaseUrl);
+		} catch (error) {
+			console.error('生成邮件追踪数据失败:', error.message || 'unknown error');
+			return null;
+		}
+	},
+
+	async saveTrackingDraft(c, emailId, userId, trackingBaseUrl, draft) {
+		if (!draft) return;
+		try {
+			await trackingService.saveDraft(c, { emailId, userId, baseUrl: trackingBaseUrl, draft });
+		} catch (error) {
+			console.error('保存邮件追踪数据失败:', error.message || 'unknown error');
+		}
 	},
 
 	// Resolve all addresses once, including when sending separate messages.
@@ -791,7 +842,7 @@ const emailService = {
 	},
 
 	// 附件已在 Resend 处理器中校验，批量接口为每位收件人构造独立邮件。
-	async sendBatchByResend(resendToken, params) {
+	async sendBatchByResend(resendToken, params, htmlList = null) {
 		const resend = new Resend(resendToken);
 		const sendForm = {
 			from: `${params.name} <${params.accountEmail}>`,
@@ -811,8 +862,9 @@ const emailService = {
 		if (Object.keys(headers).length) {
 			sendForm.headers = headers;
 		}
-		return resend.batch.send(params.receiveEmail.map(address => ({
+		return resend.batch.send(params.receiveEmail.map((address, index) => ({
 			...sendForm,
+			html: htmlList ? htmlList[index] : sendForm.html,
 			to: [address],
 			...(params.ccEmail.length > 0 ? { cc: params.ccEmail } : {}),
 			...(params.bccEmail.length > 0 ? { bcc: params.bccEmail } : {})
@@ -1440,11 +1492,13 @@ const emailService = {
 		emailIds = emailIds.split(',').map(Number);
 		await attService.removeByEmailIds(c, emailIds);
 		await starService.removeByEmailIds(c, emailIds);
+		await trackingService.removeByEmailIds(c, emailIds);
 		await orm(c).delete(email).where(inArray(email.emailId, emailIds)).run();
 	},
 
 	async physicsDeleteUserIds(c, userIds) {
 		await attService.removeByUserIds(c, userIds);
+		await trackingService.removeByUserIds(c, userIds);
 		await orm(c).delete(email).where(inArray(email.userId, userIds)).run();
 	},
 
@@ -1665,11 +1719,17 @@ const emailService = {
 		}
 
 		await attService.removeByEmailIds(c, emailIds);
+		await trackingService.removeByEmailIds(c, emailIds);
 
 		await orm(c).delete(email).where(conditions.length > 1 ? and(...conditions) : conditions[0]).run();
 	},
 
 	async physicsDeleteByAccountId(c, accountId) {
+		const rows = await orm(c).select({ emailId: email.emailId }).from(email)
+			.where(eq(email.accountId, accountId)).all();
+		if (rows.length) {
+			await trackingService.removeByEmailIds(c, rows.map(row => row.emailId));
+		}
 		await attService.removeByAccountId(c, accountId);
 		await orm(c).delete(email).where(eq(email.accountId, accountId)).run();
 	},

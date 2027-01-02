@@ -19,4 +19,5 @@ export const emailListColumns = {
 	unread: email.unread,
 	createTime: email.createTime,
 	isDel: email.isDel,
+	threadId: email.threadId,
 };

@@ -575,6 +575,16 @@ const en = {
     emailTrackingTarget: 'Target URL',
     emailTrackingLinkText: 'Link text',
     emailTrackingAccuracyNote: 'Open and click data is approximate and may include email client prefetching or security scanners.',
+    threadBadge: '{count} msgs',
+    threadBadgeTitle: '{count} messages in this conversation. Click to open.',
+    threadTitle: 'Conversation',
+    threadMessageCount: '{count} messages',
+    threadSwitchHint: 'Click a message to switch',
+    threadLoadOlder: 'Load older messages',
+    threadLoading: 'Loading conversation…',
+    threadMeSent: 'Me · Sent',
+    threadAutoReply: 'Auto-reply',
+    threadUnknownSender: 'Unknown sender',
 }
 
 export default en

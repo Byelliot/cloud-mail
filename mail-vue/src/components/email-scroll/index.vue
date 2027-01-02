@@ -106,6 +106,10 @@
                           <span v-html="item.subjectHtml"></span>
                         </slot>
                       </span>
+                      <EmailThreadBadge
+                          v-if="item.threadCount > 1 && !['trash', 'draft', 'all-email'].includes(props.type)"
+                          :count="Number(item.threadCount)"
+                      />
                     </span>
                     <span class="email-content" v-html="item.listHtml"></span>
                   </div>
@@ -303,6 +307,7 @@ import {hasPerm} from '@/perm/perm.js'
 import { UseVirtualList } from '@vueuse/components'
 import { useEventListener, useScroll } from '@vueuse/core'
 import EmailTrackingBadges from '@/components/email-tracking-badges/index.vue'
+import EmailThreadBadge from '@/components/email-thread-badge/index.vue'
 
 const props = defineProps({
   folderId: {type: Number, default: 0},
@@ -799,6 +804,7 @@ function addItem(email) {
     if (noLoading.value) {
       handleList([email]);
       emailList.push(email);
+      notifyThreadAdded(email);
     }
 
     if (email.emailId > latestEmail.value?.emailId) {
@@ -815,10 +821,12 @@ function addItem(email) {
   if (index !== -1) {
     handleList([email]);
     emailList.splice(index, 0, email);
+    notifyThreadAdded(email);
   } else {
     if (noLoading.value) {
       handleList([email]);
       emailList.push(email);
+      notifyThreadAdded(email);
     }
   }
 
@@ -828,6 +836,18 @@ function addItem(email) {
 
   total.value++
   return true;
+}
+
+function notifyThreadAdded(email) {
+  if (email.threadId && Number(email.threadCount) > 0) {
+    emailStore.updateThreadSummary(email.threadId, Number(email.threadCount), Number(email.threadOwnReplyCount) || 0)
+  }
+  // 已发送列表的新邮件由写信组件统一广播，避免同一封回信触发两次会话刷新。
+  if (props.type !== 'send') {
+    window.dispatchEvent(new CustomEvent('cloudmail:mail-added', {
+      detail: {emailId: email.emailId, threadId: email.threadId || ''}
+    }))
+  }
 }
 
 function handleCheckAllChange(val) {

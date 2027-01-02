@@ -21,6 +21,20 @@ const dbInit = {
 		await this.v3_10DB(c);
 		await this.v3_11DB(c);
 		await this.v3_12DB(c);
+		await this.v3_13DB(c);
+	},
+
+	// 3.13 为跨收件箱和已发送的邮件会话串增加稳定 thread_id 与查找索引。
+	async v3_13DB(c) {
+		try {
+			await c.env.db.prepare(`ALTER TABLE email ADD COLUMN thread_id TEXT NOT NULL DEFAULT ''`).run();
+		} catch (error) {
+			this.handleMigrationError(error);
+		}
+		await c.env.db.batch([
+			c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_thread ON email(user_id, thread_id, create_time, email_id)`),
+			c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_message_id ON email(user_id, message_id)`)
+		]);
 	},
 
 	// 3.12 记录追踪链接的展示文字，用于区分同一封邮件中的多个链接。

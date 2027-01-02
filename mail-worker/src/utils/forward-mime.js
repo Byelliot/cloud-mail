@@ -76,8 +76,9 @@ const forwardMime = {
 			`Subject: ${encodeMimeWord(params.subject || '')}`,
 			'MIME-Version: 1.0'
 		];
-		if (params.sendType === 'reply' && params.messageId) {
-			headers.push(`In-Reply-To: ${params.messageId}`, `References: ${params.messageId}`);
+		if (params.sendType === 'reply' && (params.replyToMessageId || params.references)) {
+			if (params.replyToMessageId) headers.push(`In-Reply-To: ${params.replyToMessageId}`);
+			headers.push(`References: ${params.references || params.replyToMessageId}`);
 		}
 		for (const [key, value] of Object.entries(params.extraHeaders || {})) {
 			if (/^[A-Za-z0-9-]+$/.test(key) && value !== undefined && value !== null) {

@@ -575,5 +575,15 @@ const zh = {
     emailTrackingTarget: '目标链接',
     emailTrackingLinkText: '链接文字',
     emailTrackingAccuracyNote: '打开和点击数据为近似统计，可能包含邮件客户端预加载或安全扫描。',
+    threadBadge: '往来 {count} 封',
+    threadBadgeTitle: '共 {count} 封往来邮件，点击查看会话',
+    threadTitle: '会话上下文',
+    threadMessageCount: '共 {count} 封',
+    threadSwitchHint: '点击任意一封切换查看',
+    threadLoadOlder: '加载更早消息',
+    threadLoading: '正在加载会话…',
+    threadMeSent: '我 · 已发送',
+    threadAutoReply: '自动回复',
+    threadUnknownSender: '未知发件人',
 }
 export default zh

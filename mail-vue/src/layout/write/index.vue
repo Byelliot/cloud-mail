@@ -529,6 +529,16 @@ async function sendEmail() {
     emailList.forEach(item => {
       emailStore.sendScroll?.addItem(item)
     })
+    for (const item of emailList) {
+      if (!item?.threadId) continue
+      emailStore.updateThreadSummary(item.threadId, Number(item.threadCount) || 1, Number(item.threadOwnReplyCount) || 0)
+    }
+    const latestThreadEmail = [...emailList].reverse().find(item => item?.threadId)
+    if (latestThreadEmail) {
+      window.dispatchEvent(new CustomEvent('cloudmail:mail-added', {
+        detail: {emailId: latestThreadEmail.emailId, threadId: latestThreadEmail.threadId}
+      }))
+    }
 
     userStore.refreshUserInfo();
     addRecipientRecord();

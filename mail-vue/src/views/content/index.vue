@@ -27,8 +27,9 @@
       </ActionTip>
     </div>
     <div></div>
-    <el-scrollbar class="scrollbar">
+    <el-scrollbar ref="scrollbarRef" class="scrollbar">
       <div class="container">
+        <EmailThread v-if="showThread" :email-id="email.emailId" @select="openThreadMessage" />
         <div class="email-title">
           {{ email.subject }}
         </div>
@@ -109,6 +110,7 @@ import ActionTip from '@/components/email-scroll/action-tip.vue'
 import {hasPerm} from '@/perm/perm.js'
 import ShadowHtml from '@/components/shadow-html/index.vue'
 import EmailTracking from '@/components/email-tracking/index.vue'
+import EmailThread from '@/components/email-thread/index.vue'
 import {computed, reactive, ref, watch, onMounted, onUnmounted, nextTick} from "vue";
 import {useRoute, useRouter} from 'vue-router'
 import FolderMenu from '@/components/email-scroll/folder-menu.vue'
@@ -138,6 +140,7 @@ const emailStore = useEmailStore();
 const router = useRouter()
 const route = useRoute()
 const sendNameRef = ref(null)
+const scrollbarRef = ref(null)
 const senderWrapped = ref(false)
 let senderResizeObserver = null
 
@@ -150,9 +153,11 @@ const queryEmailId = computed(() => {
   const id = Number(raw)
   return Number.isSafeInteger(id) && id > 0 ? id : null
 })
+// 从深链打开后若在会话内切换查看另一封，不因地址栏里的旧 emailId 丢掉当前摘要。
+const threadOverrideEmailId = ref(null)
 const summary = computed(() => {
   const current = emailStore.contentData.email
-  if (queryEmailId.value && current?.emailId !== queryEmailId.value) return null
+  if (queryEmailId.value && current?.emailId !== queryEmailId.value && current?.emailId !== threadOverrideEmailId.value) return null
   return current
 })
 const admin = route.params.mailbox === 'all-mail'
@@ -166,9 +171,11 @@ const email = computed(() => {
   return { ...detail.value, ...summary.value, content, text, attList }
 })
 const isOwnSent = computed(() => !admin && Number(email.value?.type) === 1)
+const showThread = computed(() => !admin && !!email.value?.emailId && emailStore.contentData.delType !== 'trash')
 
 async function loadTargetEmail({ deepLink = false } = {}) {
   const source = router.currentRoute.value
+  threadOverrideEmailId.value = null
   const id = queryEmailId.value || summary.value?.emailId
   if (!id) {
     if (!deepLink) router.replace({name: 'email'})
@@ -312,6 +319,22 @@ function handleKeyDown(event) {
 function openReply() {
   if (!detail.value) return
   uiStore.writerRef.openReply(email.value)
+}
+
+async function openThreadMessage(target) {
+  const id = Number(target?.emailId)
+  if (!id || id === email.value?.emailId) return
+  const loaded = await readDetail(id, false)
+  if (!loaded) return
+  const nextDetail = emailStore.openDetail(id, false, userId)
+  if (!nextDetail) return
+  detail.value = nextDetail
+  emailStore.contentData.email = {...target}
+  threadOverrideEmailId.value = id
+  await nextTick()
+  scrollbarRef.value?.setScrollTop(0)
+  updateSenderWrap()
+  markCurrentRead()
 }
 
 function openForward() {

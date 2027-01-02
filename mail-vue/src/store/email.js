@@ -144,5 +144,20 @@ export const useEmailStore = defineStore('email', {
                 if (item) Object.assign(item, changes)
             }
         },
+        updateThreadSummary(threadId, threadCount, ownReplyCount = 0) {
+            if (!threadId) return
+            const count = Number(threadCount)
+            if (!Number.isFinite(count) || count <= 0) return
+            const scrolls = [this.emailScroll, this.starScroll, this.sendScroll, this.trashScroll, ...Object.values(this.folderScrolls)]
+            for (const scroll of scrolls) {
+                const list = scroll?.emailList
+                if (!list?.length) continue
+                for (const item of list) {
+                    if (item.threadId !== threadId) continue
+                    item.threadCount = count
+                    item.threadOwnReplyCount = Number(ownReplyCount) || 0
+                }
+            }
+        },
     },
 })

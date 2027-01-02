@@ -32,6 +32,8 @@ import barkService from './bark-service';
 import proxyService from './proxy-service';
 import mailRuleService from './mail-rule-service';
 import trackingService from './tracking-service';
+import threadService from './thread-service';
+import threadUtils from '../utils/thread-utils';
 
 const EMAIL_LIST_TEXT_LEN = 200;
 
@@ -42,6 +44,14 @@ function escapeRuleHtml(value) {
 }
 
 const emailService = {
+
+	createDeliveryMeta(replyMeta) {
+		return {
+			threadId: replyMeta?.threadId || threadUtils.createThreadId(),
+			replyToMessageId: replyMeta?.replyToMessageId || '',
+			references: replyMeta?.references || ''
+		};
+	},
 
 	toListText(item) {
 		const raw = emailUtils.htmlToListText(item.content) || emailUtils.formatText(item.text);
@@ -113,6 +123,7 @@ const emailService = {
 			? sql`(select ${star.starId} from ${star} where ${starFilter} limit 1)`
 			: star.starId;
 		const db = orm(c);
+		await threadService.backfillUser(c, userId);
 		const query = db
 			.select({
 				...emailListColumns,
@@ -155,6 +166,7 @@ const emailService = {
 		const [rows, totals, latest] = cursor ? [await listQuery.all()] : await db.batch(queries);
 		await this.fillMissingSummaries(c, rows);
 		await trackingService.attachListSummary(c, rows);
+		await threadService.attachListSummary(c, rows, userId);
 		const list = rows.map(item => ({
 			...item,
 			isStar: item.starId != null ? 1 : 0
@@ -371,6 +383,15 @@ const emailService = {
 	},
 
 	async receive(c, params, attachments, r2domain) {
+		params.messageId = threadUtils.canonicalMessageId(params.messageId) || params.messageId || '';
+		params.inReplyTo = threadUtils.canonicalMessageId(params.inReplyTo) || params.inReplyTo || '';
+		const referenceIds = threadUtils.canonicalMessageIds(params.relation);
+		params.relation = referenceIds.length ? referenceIds.join(' ') : (params.relation || '');
+		if (!params.threadId) {
+			params.threadId = Number(params.type) === emailConst.type.SEND
+				? threadUtils.createThreadId()
+				: await threadService.resolveIncomingThread(c, params);
+		}
 		if (attachments.length) await attService.prepareAttachments(attachments);
 
 		const cidAttList = attachments.filter(item => item.contentId);
@@ -549,18 +570,23 @@ const emailService = {
 			name = emailUtils.getName(accountRow.email);
 		}
 
-		let emailRow = {
-			messageId: null
-		};
+		let replyMeta = null;
 
 		//如果是回复邮件
 		if (sendType === 'reply') {
 
-			emailRow = await this.selectById(c, emailId);
+			const emailRow = await this.selectById(c, emailId);
 
-			if (!emailRow) {
+			if (!emailRow || Number(emailRow.userId) !== Number(userId)) {
 				throw new BizError(t('notExistEmailReply'));
 			}
+			const threadId = await threadService.ensureThreadForEmail(c, emailRow);
+			const threading = threadUtils.buildReplyThreading(emailRow);
+			replyMeta = {
+				threadId,
+				replyToMessageId: threading.replyToMessageId,
+				references: threading.references
+			};
 
 		}
 
@@ -575,7 +601,9 @@ const emailService = {
 			html,
 			attachments: [...imageDataList, ...attachments],
 			sendType,
-			messageId: emailRow.messageId,
+			threadId: replyMeta?.threadId || '',
+			replyToMessageId: replyMeta?.replyToMessageId || '',
+			references: replyMeta?.references || '',
 			autoReply: autoReply ? 1 : 0
 		};
 
@@ -596,12 +624,14 @@ const emailService = {
 		// sendParams 用于渠道请求，saveParams 保留保存记录所需的账号、权限和附件数据。
 		const recipientNames = await this.latestSenderNames(c, [...receiveEmail, ...ccEmail, ...bccEmail]);
 		const context = {
-			separate, allInternal, useCloudflareEmail, resendToken, sendParams, trackingBaseUrl,
+			separate, allInternal, useCloudflareEmail, resendToken, sendParams, trackingBaseUrl, replyMeta,
 			saveParams: {
 				accountId, userId, name, subject, text, html,
 				sendEmail: accountRow.email,
 				ccEmail, bccEmail, recipientNames,
-				messageId: emailRow.messageId,
+				threadId: replyMeta?.threadId || '',
+				replyToMessageId: replyMeta?.replyToMessageId || '',
+				references: replyMeta?.references || '',
 				sendType, useCloudflareEmail, roleRow, r2Domain,
 				imageDataList, attachments,
 				autoReply: autoReply ? 1 : 0
@@ -648,33 +678,41 @@ const emailService = {
 	},
 
 	// 站内发送：普通发送共用一条发件记录，分开发送则每人一条，再写入站内收件箱。
-	async *sendInternal(c, { separate, sendParams, saveParams, trackingBaseUrl }) {
+	async *sendInternal(c, { separate, sendParams, saveParams, trackingBaseUrl, replyMeta }) {
 		const recipientGroups = separate
 			? sendParams.receiveEmail.map(address => [address])
 			: [sendParams.receiveEmail];
 		for (const receiveEmail of recipientGroups) {
-			const emailResult = await this.saveSentEmail(c, { ...saveParams, receiveEmail });
+			const deliveryMeta = this.createDeliveryMeta(replyMeta);
+			const emailResult = await this.saveSentEmail(c, {
+				...saveParams,
+				...deliveryMeta,
+				outboundMessageId: threadUtils.createOutboundMessageId(saveParams.sendEmail),
+				receiveEmail
+			});
 			const trackingDraft = this.createTrackingDraft(emailResult.content, trackingBaseUrl);
 			await this.saveTrackingDraft(c, emailResult, saveParams.userId, trackingBaseUrl, trackingDraft);
 			const inboxAddresses = [...receiveEmail, ...sendParams.ccEmail, ...sendParams.bccEmail];
 			const inboxEmail = trackingDraft ? { ...emailResult, content: trackingDraft.trackedHtml } : emailResult;
 			const emailRowList = await this.HandleOnSiteEmail(c, inboxAddresses, inboxEmail, emailResult.attList);
-			await this.forwardOnSiteEmail(c, emailRowList, { sendParams: { ...sendParams, receiveEmail } });
+			await this.forwardOnSiteEmail(c, emailRowList, { sendParams: { ...sendParams, ...deliveryMeta, receiveEmail } });
 			yield { emails: [emailResult] };
 		}
 	},
 
 	// CF 发送：普通发送一次提交所有收件人，分开发送逐人调用并保存结果。
-	async *sendCloudflare(c, { separate, sendParams, saveParams, trackingBaseUrl }) {
+	async *sendCloudflare(c, { separate, sendParams, saveParams, trackingBaseUrl, replyMeta }) {
 		const recipientGroups = separate
 			? sendParams.receiveEmail.map(address => [address])
 			: [sendParams.receiveEmail];
 		for (const receiveEmail of recipientGroups) {
 			let result;
+			const deliveryMeta = this.createDeliveryMeta(replyMeta);
 			const trackingDraft = this.createTrackingDraft(sendParams.html, trackingBaseUrl);
 			try {
 				result = await this.sendByCloudflareEmail(c, {
 					...sendParams,
+					...deliveryMeta,
 					receiveEmail,
 					html: trackingDraft ? trackingDraft.trackedHtml : sendParams.html
 				});
@@ -685,7 +723,11 @@ const emailService = {
 				return;
 			}
 			const emailResult = await this.saveSentEmail(c, {
-				...saveParams, receiveEmail, providerId: result.data.id
+				...saveParams,
+				...deliveryMeta,
+				receiveEmail,
+				providerId: result.data.id,
+				outboundMessageId: result.data.messageId
 			});
 			await this.saveTrackingDraft(c, emailResult, saveParams.userId, trackingBaseUrl, trackingDraft);
 			yield { emails: [emailResult] };
@@ -693,7 +735,7 @@ const emailService = {
 	},
 
 	// Resend 分开发送一次最多提交 100 封独立邮件，普通发送仍调用单封接口。
-	async *sendResend(c, { separate, resendToken, sendParams, saveParams, trackingBaseUrl }) {
+	async *sendResend(c, { separate, resendToken, sendParams, saveParams, trackingBaseUrl, replyMeta }) {
 		if (separate && sendParams.receiveEmail.length > 100) {
 			throw new BizError(t('resendRecipientLimit'));
 		}
@@ -704,6 +746,10 @@ const emailService = {
 		let result;
 		let trackingDraft = null;
 		let trackingDrafts = [];
+		const batchDeliveryMeta = separate
+			? sendParams.receiveEmail.map(() => this.createDeliveryMeta(replyMeta))
+			: [];
+		const singleDeliveryMeta = separate ? null : this.createDeliveryMeta(replyMeta);
 		try {
 			if (separate) {
 				trackingDrafts = sendParams.receiveEmail.map(() => this.createTrackingDraft(sendParams.html, trackingBaseUrl));
@@ -715,8 +761,8 @@ const emailService = {
 			} else {
 				trackingDraft = this.createTrackingDraft(sendParams.html, trackingBaseUrl);
 				result = await this.sendByResend(resendToken, trackingDraft
-					? { ...sendParams, html: trackingDraft.trackedHtml }
-					: sendParams);
+					? { ...sendParams, ...singleDeliveryMeta, html: trackingDraft.trackedHtml }
+					: { ...sendParams, ...singleDeliveryMeta });
 			}
 		} catch (error) {
 			if (!separate) throw error;
@@ -730,14 +776,26 @@ const emailService = {
 		// 严格校验模式下，批量返回的邮件 ID 按提交顺序对应各收件人。
 		const items = separate
 			? sendParams.receiveEmail.map((address, index) => ({
-				receiveEmail: [address], id: result.data.data[index].id
+				receiveEmail: [address],
+				id: result.data.data[index].id,
+				messageId: result.data.data[index].message_id || '',
+				deliveryMeta: batchDeliveryMeta[index]
 			}))
-			: [{ receiveEmail: sendParams.receiveEmail, id: result.data?.id }];
+			: [{
+				receiveEmail: sendParams.receiveEmail,
+				id: result.data?.id,
+				messageId: result.data?.messageId || '',
+				deliveryMeta: singleDeliveryMeta
+			}];
 		const emails = [];
 		for (let index = 0; index < items.length; index++) {
 			const item = items[index];
 			const emailResult = await this.saveSentEmail(c, {
-				...saveParams, receiveEmail: item.receiveEmail, providerId: item.id
+				...saveParams,
+				...item.deliveryMeta,
+				receiveEmail: item.receiveEmail,
+				providerId: item.id,
+				outboundMessageId: item.messageId
 			});
 			await this.saveTrackingDraft(
 				c,
@@ -798,7 +856,8 @@ const emailService = {
 		const {
 			accountId, userId, name, subject, text, html, sendEmail, receiveEmail,
 			ccEmail = [], bccEmail = [],
-			providerId, messageId, sendType, useCloudflareEmail,
+			providerId, outboundMessageId = '', sendType, useCloudflareEmail,
+			threadId = '', replyToMessageId = '', references = '',
 			roleRow, r2Domain, attachments, autoReply = 0
 		} = params;
 		const imageDataList = params.imageDataList.map(item => ({
@@ -813,15 +872,15 @@ const emailService = {
 			type: emailConst.type.SEND,
 			unread: emailConst.unread.READ,
 			resendEmailId: providerId,
+			messageId: threadUtils.canonicalMessageId(outboundMessageId) || '',
+			inReplyTo: sendType === 'reply' ? (threadUtils.canonicalMessageId(replyToMessageId) || '') : '',
+			relation: sendType === 'reply' ? threadUtils.canonicalMessageIds(references).join(' ') : '',
+			threadId: threadId || threadUtils.createThreadId(),
 			recipient: JSON.stringify(receiveEmail.map(toRecipient)),
 			cc: JSON.stringify(ccEmail.map(toRecipient)),
 			bcc: JSON.stringify(bccEmail.map(toRecipient)),
 			autoReply: autoReply ? 1 : 0
 		};
-		if (sendType === 'reply') {
-			emailData.inReplyTo = messageId;
-			emailData.relation = messageId;
-		}
 		const deliveredCount = receiveEmail.length + ccEmail.length + bccEmail.length;
 		if (roleRow.sendCount && roleRow.sendType !== 'internal') {
 			await userService.incrUserSendCount(c, deliveredCount, userId);
@@ -842,6 +901,7 @@ const emailService = {
 			await c.env.kv.put(kvConst.SEND_DAY_COUNT + dateStr, JSON.stringify(daySendTotal), { expirationTtl: 60 * 60 * 24 });
 		}
 
+		await threadService.attachListSummary(c, [emailResult], userId);
 		return emailResult;
 	},
 
@@ -855,9 +915,10 @@ const emailService = {
 			html: params.html
 		};
 		const headers = {};
-		if (params.sendType === 'reply' && params.messageId) {
-			headers['in-reply-to'] = params.messageId;
-			headers.references = params.messageId;
+		if (params.sendType === 'reply') {
+			if (params.replyToMessageId) headers['in-reply-to'] = params.replyToMessageId;
+			if (params.references) headers.references = params.references;
+			else if (params.replyToMessageId) headers.references = params.replyToMessageId;
 		}
 		if (params.autoReply) {
 			headers['auto-submitted'] = 'auto-replied';
@@ -904,9 +965,10 @@ const emailService = {
 		}
 
 		const headers = {};
-		if (params.sendType === 'reply' && params.messageId) {
-			headers['in-reply-to'] = params.messageId;
-			headers.references = params.messageId;
+		if (params.sendType === 'reply') {
+			if (params.replyToMessageId) headers['in-reply-to'] = params.replyToMessageId;
+			if (params.references) headers.references = params.references;
+			else if (params.replyToMessageId) headers.references = params.replyToMessageId;
 		}
 		if (params.autoReply) {
 			headers['auto-submitted'] = 'auto-replied';
@@ -920,7 +982,8 @@ const emailService = {
 
 		return {
 			data: {
-				id: result.messageId
+				id: result.messageId,
+				messageId: threadUtils.canonicalMessageId(result.messageId)
 			}
 		};
 	},
@@ -946,9 +1009,10 @@ const emailService = {
 		}
 
 		const headers = {};
-		if (params.sendType === 'reply' && params.messageId) {
-			headers['in-reply-to'] = params.messageId;
-			headers.references = params.messageId;
+		if (params.sendType === 'reply') {
+			if (params.replyToMessageId) headers['in-reply-to'] = params.replyToMessageId;
+			if (params.references) headers.references = params.references;
+			else if (params.replyToMessageId) headers.references = params.replyToMessageId;
 		}
 		if (params.autoReply) {
 			headers['auto-submitted'] = 'auto-replied';
@@ -958,7 +1022,22 @@ const emailService = {
 			sendForm.headers = headers;
 		}
 
-		return await resend.emails.send(sendForm);
+		const result = await resend.emails.send(sendForm);
+		if (result?.error || !result?.data?.id) return result;
+		let messageId = '';
+		try {
+			const sent = await resend.emails.get(result.data.id);
+			messageId = threadUtils.canonicalMessageId(sent?.data?.message_id || sent?.data?.messageId || '');
+		} catch (error) {
+			console.error('查询 Resend 邮件 Message-ID 失败:', error?.message || 'unknown error');
+		}
+		return {
+			...result,
+			data: {
+				...result.data,
+				messageId
+			}
+		};
 	},
 
 	async toCloudflareAttachments(attachments) {
@@ -1103,6 +1182,7 @@ const emailService = {
 
 		//封装数据库准备保存到数据库
 		const emailDataList = [];
+		const sharedThreadId = sendEmailData.threadId || threadUtils.createThreadId();
 
 		for (const email of receiveEmail) {
 
@@ -1115,6 +1195,7 @@ const emailService = {
 			emailValues.toEmail = email;
 			emailValues.toName = emailUtils.getName(email);
 			emailValues.emailId = null;
+			emailValues.threadId = sharedThreadId;
 
 			let accountRow = allAccounts.find(accountRow => accountRow.email.toLowerCase() === email.toLowerCase());
 
@@ -1469,6 +1550,7 @@ const emailService = {
 			allReceive = accountRow.allReceive;
 		}
 
+		await threadService.backfillUser(c, userId);
 		const list = await orm(c).select({ ...emailListColumns }).from(email)
 			.innerJoin(
 				account,
@@ -1488,6 +1570,7 @@ const emailService = {
 			.limit(50);
 
 		await this.fillMissingSummaries(c, list);
+		await threadService.attachListSummary(c, list, userId);
 		return list;
 	},
 

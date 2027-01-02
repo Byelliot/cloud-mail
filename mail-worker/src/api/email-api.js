@@ -4,6 +4,7 @@ import result from '../model/result';
 import userContext from '../security/user-context';
 import attService from '../service/att-service';
 import trackingService from '../service/tracking-service';
+import threadService from '../service/thread-service';
 
 app.get('/email/message', async (c) => {
 	const data = await emailService.message(c, c.req.query('emailId'), { userId: userContext.getUserId(c) });
@@ -14,6 +15,12 @@ app.get('/email/message', async (c) => {
 
 app.get('/email/tracking', async (c) => {
 	const data = await trackingService.getEmailTracking(c, c.req.query('emailId'), userContext.getUserId(c));
+	c.header('Cache-Control', 'no-store');
+	return c.json(result.ok(data));
+});
+
+app.get('/email/thread', async (c) => {
+	const data = await threadService.getThread(c, c.req.query(), userContext.getUserId(c));
 	c.header('Cache-Control', 'no-store');
 	return c.json(result.ok(data));
 });

@@ -4,6 +4,10 @@ export function emailMessage(emailId, admin = false, signal, noMsg = false) {
     return http.get(admin ? '/allEmail/message' : '/email/message', {params: {emailId}, signal, noMsg})
 }
 
+export function emailThread(emailId, params = {}, signal) {
+    return http.get('/email/thread', {params: {emailId, ...params}, signal, noMsg: true})
+}
+
 // 回收站翻页时同时传入上一页末条的 emailId 和 createTime。
 export function emailList(params, searchParams = {}) {
     const {type: searchType, text, startDate, endDate} = searchParams

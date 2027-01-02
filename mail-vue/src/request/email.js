@@ -19,6 +19,12 @@ export function emailDelete(emailIds) {
     return http.delete('/email/delete?emailIds=' + emailIds)
 }
 
+// 删除整个会话：后端只处理当前用户自己的正常邮件。
+export function emailThreadDelete(threadIds) {
+    const ids = Array.isArray(threadIds) ? threadIds.join(',') : String(threadIds ?? '')
+    return http.delete('/email/threadDelete?threadIds=' + encodeURIComponent(ids))
+}
+
 // 从回收站删除，服务端按同步删除设置决定是否保留邮件记录。
 export function trashDelete(emailIds) {
     return http.delete('/email/trashDelete?emailIds=' + emailIds)

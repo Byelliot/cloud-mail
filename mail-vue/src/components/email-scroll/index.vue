@@ -306,6 +306,7 @@ import {sleep} from "@/utils/time-utils.js"
 import {fromNow} from "@/utils/day.js";
 import {useI18n} from "vue-i18n";
 import {EmailUnreadEnum} from "@/enums/email-enum.js";
+import {emailThreadDelete} from '@/request/email.js'
 import {hasPerm} from '@/perm/perm.js'
 import { UseVirtualList } from '@vueuse/components'
 import { useEventListener, useScroll } from '@vueuse/core'
@@ -736,6 +737,18 @@ function moveFromMenu(folderId) {
 function deleteMessages(ids, confirmKey) {
   if (props.type === 'all-email') return changeMail('physics', ids, props.emailDelete, confirmKey)
   if (props.type === 'trash') return changeMail('trashDelete', ids, props.emailDelete, 'trashDeleteConfirm')
+  if (usesConversationRows()) {
+    const selected = visibleEmails.value.filter(item => ids.includes(item.emailId))
+    const threadIds = [...new Set(selected.map(item => item.threadId).filter(Boolean))]
+    if (threadIds.length) {
+      return changeMail(
+        'move',
+        ids,
+        () => emailThreadDelete(threadIds),
+        ids.length > 1 ? 'delThreadsConfirm' : 'delThreadConfirm'
+      )
+    }
+  }
   return changeMail('move', ids, props.emailDelete)
 }
 
@@ -879,6 +892,10 @@ function addItem(email) {
 
 function supportsThreadGrouping() {
   return !['trash', 'draft', 'all-email'].includes(props.type)
+}
+
+function usesConversationRows() {
+  return ['email', 'send', 'folder'].includes(props.type)
 }
 
 function showThreadLabel(item) {

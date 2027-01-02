@@ -199,12 +199,12 @@ describe('email tracking storage and public endpoints', () => {
 		await expect(trackingService.getEmailTracking(c, emailId, secondUser)).rejects.toMatchObject({ code: 404 });
 	});
 
-	it('cleans tracking records when an email is physically deleted', async () => {
+	it('redirects from the url parameter without recording after an email is physically deleted', async () => {
 		const userId = await insertUser('cleanup@example.com');
 		const accountId = await insertAccount(userId, 'cleanup@example.com');
 		const emailId = await insertEmail({ userId, accountId });
 		const draft = trackingService.createDraft(
-			'<p><a href="https://example.org/cleanup">Link</a></p>',
+			'<p><a href="https://example.org/cleanup?x=1&amp;y=2">Link</a></p>',
 			'https://mail.example.com'
 		);
 		await trackingService.saveDraft({ env }, {
@@ -214,6 +214,8 @@ describe('email tracking storage and public endpoints', () => {
 			"INSERT INTO email_tracking_event (email_id, event_type, ip, user_agent) VALUES (?, 'open', '203.0.113.9', 'test')"
 		).bind(emailId).run();
 
+		const token = draft.token;
+		const link = draft.links[0];
 		await emailService.physicsDelete(makeContext(), { emailIds: String(emailId) });
 		const counts = await env.db.prepare(
 			`SELECT
@@ -222,6 +224,24 @@ describe('email tracking storage and public endpoints', () => {
 				(SELECT COUNT(*) FROM email_tracking_event) AS events`
 		).first();
 		expect(counts).toEqual({ tracking: 0, links: 0, events: 0 });
+
+		const pixelResponse = await SELF.fetch(`https://mail.example.com/api/track/open/${token}.gif`);
+		expect(pixelResponse.status).toBe(200);
+		expect(pixelResponse.headers.get('content-type')).toBe('image/gif');
+		const clickResponse = await SELF.fetch(
+			`https://mail.example.com/api/track/click/${token}/${link.linkId}?url=${encodeURIComponent(link.originalUrl)}`,
+			{ redirect: 'manual' }
+		);
+		expect(clickResponse.status).toBe(302);
+		expect(clickResponse.headers.get('location')).toBe(link.originalUrl);
+		const afterAccess = await env.db.prepare('SELECT COUNT(*) AS count FROM email_tracking_event').first();
+		expect(afterAccess.count).toBe(0);
+
+		const invalidFallback = await SELF.fetch(
+			`https://mail.example.com/api/track/click/${token}/${link.linkId}?url=${encodeURIComponent('javascript:alert(1)')}`,
+			{ redirect: 'manual' }
+		);
+		expect(invalidFallback.status).toBe(404);
 	});
 });
 

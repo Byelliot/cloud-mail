@@ -6,7 +6,8 @@ import {
 	createTrackingToken,
 	isTrackingLinkId,
 	isTrackingToken,
-	normalizeTrackingBaseUrl
+	normalizeTrackingBaseUrl,
+	normalizeTrackingTargetUrl
 } from '../src/utils/tracking-utils.js';
 
 test('validates tracking tokens, link ids, and base urls', () => {
@@ -22,6 +23,9 @@ test('validates tracking tokens, link ids, and base urls', () => {
 	assert.equal(normalizeTrackingBaseUrl('http://localhost:8787/'), 'http://localhost:8787');
 	assert.equal(normalizeTrackingBaseUrl('javascript:alert(1)'), '');
 	assert.equal(normalizeTrackingBaseUrl(''), '');
+	assert.equal(normalizeTrackingTargetUrl(' https://example.org/a?x=1&y=2 '), 'https://example.org/a?x=1&y=2');
+	assert.equal(normalizeTrackingTargetUrl('javascript:alert(1)'), '');
+	assert.equal(normalizeTrackingTargetUrl(''), '');
 });
 
 test('rewrites every html link occurrence and appends a tracking pixel', () => {
@@ -47,9 +51,11 @@ test('rewrites every html link occurrence and appends a tracking pixel', () => {
 		{ linkId: ids[1], originalUrl: 'http://example.org/b', linkText: 'B' },
 		{ linkId: ids[2], originalUrl: 'https://example.com/a?x=1&y=2', linkText: 'A again' }
 	]);
-	assert.match(draft.trackedHtml, new RegExp(`href="https://mail\\.example\\.com/api/track/click/${draft.token}/${ids[0]}"`));
-	assert.match(draft.trackedHtml, new RegExp(`href="https://mail\\.example\\.com/api/track/click/${draft.token}/${ids[1]}"`));
-	assert.match(draft.trackedHtml, new RegExp(`href="https://mail\\.example\\.com/api/track/click/${draft.token}/${ids[2]}"`));
+	const clickUrl = (linkId, originalUrl) =>
+		`https://mail.example.com/api/track/click/${draft.token}/${linkId}?url=${encodeURIComponent(originalUrl)}`;
+	assert.ok(draft.trackedHtml.includes(`href="${clickUrl(ids[0], 'https://example.com/a?x=1&y=2')}"`));
+	assert.ok(draft.trackedHtml.includes(`href="${clickUrl(ids[1], 'http://example.org/b')}"`));
+	assert.ok(draft.trackedHtml.includes(`href="${clickUrl(ids[2], 'https://example.com/a?x=1&y=2')}"`));
 	assert.equal((draft.trackedHtml.match(/\/api\/track\/click\//g) || []).length, 3);
 	assert.match(draft.trackedHtml, /<a href="mailto:test@example\.com">mail<\/a>/);
 	assert.match(draft.trackedHtml, /<a href="#top">top<\/a>/);

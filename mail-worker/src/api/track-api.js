@@ -1,6 +1,11 @@
 import app from '../hono/hono';
 import trackingService from '../service/tracking-service';
-import { TRACKING_PIXEL_GIF } from '../utils/tracking-utils';
+import {
+	TRACKING_PIXEL_GIF,
+	isTrackingLinkId,
+	isTrackingToken,
+	normalizeTrackingTargetUrl
+} from '../utils/tracking-utils';
 
 const noIndex = 'noindex, nofollow, noarchive';
 
@@ -35,6 +40,10 @@ app.get('/track/click/:token/:linkId', async (c) => {
 		target = await trackingService.recordClick(c, token, linkId);
 	} catch (error) {
 		console.error('处理邮件点击追踪失败:', error.message || 'unknown error');
+	}
+	// 邮件或其追踪记录被彻底删除后，数据库已无映射；此时直接从原链接参数跳转且不再记录事件。
+	if (!target && isTrackingToken(token) && isTrackingLinkId(linkId)) {
+		target = normalizeTrackingTargetUrl(c.req.query('url')) || null;
 	}
 
 	if (!target) {

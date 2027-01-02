@@ -44,6 +44,18 @@ export function normalizeTrackingBaseUrl(input) {
 	}
 }
 
+export function normalizeTrackingTargetUrl(input) {
+	const raw = String(input ?? '').trim();
+	if (!raw || raw.length > 8192 || /[\r\n]/.test(raw)) return '';
+	try {
+		const url = new URL(raw);
+		if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
+		return url.href;
+	} catch {
+		return '';
+	}
+}
+
 function decodeText(value) {
 	return decodeHTML(String(value ?? ''))
 		.replace(/<[^>]*>/g, ' ')
@@ -194,7 +206,8 @@ export function createTrackingDraft(html, baseUrl, { createLinkId = createTracki
 			originalUrl,
 			linkText: String(text || '').trim().slice(0, 200)
 		});
-		return `${base}/api/track/click/${token}/${linkId}`;
+		// 原链接同时写入 url 参数：即使邮件追踪记录被彻底删除，收件人仍能跳转。
+		return `${base}/api/track/click/${token}/${linkId}?url=${encodeURIComponent(originalUrl)}`;
 	};
 
 	for (const tag of anchors) {

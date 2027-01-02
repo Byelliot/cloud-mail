@@ -386,6 +386,27 @@ const emailService = {
 			.where(this.userMailFilter(userId, emailIds, isDel.NORMAL)).run();
 	},
 
+	// 列表里删除整个会话：只处理当前用户自己的正常邮件，统一移入回收站。
+	async deleteThreads(c, { threadIds }, userId) {
+		const ids = [...new Set((Array.isArray(threadIds) ? threadIds : String(threadIds ?? '').split(','))
+			.map(value => String(value).trim())
+			.filter(Boolean))];
+		if (!ids.length) return;
+		const db = orm(c);
+		for (let index = 0; index < ids.length; index += 80) {
+			const chunk = ids.slice(index, index + 80);
+			await db.update(email).set({
+				isDel: emailConst.TRASH,
+				trashTime: sql`CURRENT_TIMESTAMP`,
+				scheduledTrashTime: null
+			}).where(and(
+				eq(email.userId, userId),
+				eq(email.isDel, isDel.NORMAL),
+				inArray(email.threadId, chunk)
+			)).run();
+		}
+	},
+
 	// 恢复时清空移入时间，原 accountId 和 type 决定邮件回到哪个邮箱的收件箱或已发送。
 	async restore(c, { emailIds }, userId) {
 		await orm(c).update(email).set({ isDel: isDel.NORMAL, trashTime: null, scheduledTrashTime: null })

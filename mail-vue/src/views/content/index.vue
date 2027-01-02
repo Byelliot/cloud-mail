@@ -31,11 +31,13 @@
       <div class="container">
         <EmailThread
             v-if="showThread"
+            ref="threadRef"
             :email-id="email.emailId"
             :focus-email-id="queryEmailId"
             :initial-total="threadTotal"
             @active-change="handleThreadActive"
             @thread-loaded="handleThreadLoaded"
+            @delete-message="deleteThreadMessage"
         />
         <template v-if="!conversationMode">
         <div class="email-title">
@@ -150,6 +152,7 @@ const router = useRouter()
 const route = useRoute()
 const sendNameRef = ref(null)
 const scrollbarRef = ref(null)
+const threadRef = ref(null)
 const senderWrapped = ref(false)
 let senderResizeObserver = null
 
@@ -352,6 +355,15 @@ function handleThreadLoaded(payload = {}) {
   })
 }
 
+async function deleteThreadMessage(target) {
+  const id = Number(target?.emailId)
+  if (!id || admin || emailStore.contentData.delType === 'trash') return
+  const deleted = await changeMail('move', [id], emailDelete, 'delEmailConfirm')
+  if (!deleted) return
+  const remaining = await threadRef.value?.refresh?.(id)
+  if (remaining !== undefined && remaining !== null && Number(remaining) <= 0) handleBack()
+}
+
 function openForward() {
   if (!detail.value) return
   uiStore.writerRef.openForward(email.value)
@@ -421,6 +433,7 @@ function handleRestore() {
 
 // 同一封邮件可以从不同列表打开。根据来源选择删除接口和确认流程。
 function handleDelete() {
+  if (conversationMode.value) return deleteThreadMessage(email.value)
   const ids = [email.value.emailId]
   const type = emailStore.contentData.delType
   if (type === 'physics') {

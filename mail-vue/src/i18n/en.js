@@ -587,6 +587,8 @@ const en = {
     threadMe: 'Me',
     threadConversationCount: '{total} conversations',
     threadUnnamedAttachment: 'Unnamed attachment',
+    delThreadConfirm: 'Delete every message in this conversation?',
+    delThreadsConfirm: 'Delete every message in the selected conversations?',
     threadMeSent: 'Me · Sent',
     threadAutoReply: 'Auto-reply',
     threadUnknownSender: 'Unknown sender',

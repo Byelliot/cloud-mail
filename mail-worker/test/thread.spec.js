@@ -548,4 +548,53 @@ describe('mail conversation threads', () => {
 		}, userId);
 		expect(thirdPage.list).toEqual([]);
 	});
+
+	it('moves every message in selected conversations to trash for the current user only', async () => {
+		const userId = await insertUser('admin@example.com');
+		const accountId = await insertAccount(userId, 'admin@example.com');
+		const otherUserId = await insertUser('other@example.com');
+		const otherAccountId = await insertAccount(otherUserId, 'other@example.com');
+		const threadA1 = await insertRawEmail({
+			userId, accountId, type: emailConst.type.RECEIVE,
+			from: 'bob@external.test', to: 'admin@example.com',
+			subject: 'Thread delete A', createTime: '2026-01-01 10:00:00',
+			messageId: '<del-a1@external.test>', threadId: 'thread_delete_a'
+		});
+		const threadA2 = await insertRawEmail({
+			userId, accountId, type: emailConst.type.SEND,
+			from: 'admin@example.com', to: 'bob@external.test',
+			subject: 'Re: Thread delete A', createTime: '2026-01-01 11:00:00',
+			messageId: '<del-a2@external.test>', threadId: 'thread_delete_a',
+			recipient: JSON.stringify([{ address: 'bob@external.test', name: 'Bob' }])
+		});
+		const threadB = await insertRawEmail({
+			userId, accountId, type: emailConst.type.RECEIVE,
+			from: 'bob@external.test', to: 'admin@example.com',
+			subject: 'Thread delete B', createTime: '2026-01-02 10:00:00',
+			messageId: '<del-b1@external.test>', threadId: 'thread_delete_b'
+		});
+		const untouched = await insertRawEmail({
+			userId, accountId, type: emailConst.type.RECEIVE,
+			from: 'bob@external.test', to: 'admin@example.com',
+			subject: 'Keep this thread', createTime: '2026-01-03 10:00:00',
+			messageId: '<keep@external.test>', threadId: 'thread_keep'
+		});
+		const otherUserCopy = await insertRawEmail({
+			userId: otherUserId, accountId: otherAccountId, type: emailConst.type.RECEIVE,
+			from: 'admin@example.com', to: 'other@example.com',
+			subject: 'Other user same thread id', createTime: '2026-01-01 10:00:00',
+			messageId: '<other-copy@external.test>', threadId: 'thread_delete_a'
+		});
+
+		await emailService.deleteThreads(makeContext(), {
+			threadIds: 'thread_delete_a, thread_delete_b'
+		}, userId);
+		const rows = (await env.db.prepare('SELECT email_id, is_del FROM email').all()).results;
+		const byId = new Map(rows.map(row => [row.email_id, row.is_del]));
+		expect(byId.get(threadA1)).toBe(emailConst.TRASH);
+		expect(byId.get(threadA2)).toBe(emailConst.TRASH);
+		expect(byId.get(threadB)).toBe(emailConst.TRASH);
+		expect(byId.get(untouched)).toBe(isDel.NORMAL);
+		expect(byId.get(otherUserCopy)).toBe(isDel.NORMAL);
+	});
 });

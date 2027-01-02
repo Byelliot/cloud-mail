@@ -50,6 +50,11 @@ app.delete('/email/delete', async (c) => {
 	return c.json(result.ok());
 });
 
+app.delete('/email/threadDelete', async (c) => {
+	await emailService.deleteThreads(c, c.req.query(), userContext.getUserId(c));
+	return c.json(result.ok());
+});
+
 app.get('/email/attList', async (c) => {
 	const attList = await attService.list(c, c.req.query(), userContext.getUserId(c));
 	return c.json(result.ok(attList));

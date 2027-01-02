@@ -18,7 +18,15 @@
           class="thread-card"
           :class="[Number(item.type) === 1 ? 'sent' : 'received', { expanded: isExpanded(item) }]"
       >
-        <button type="button" class="card-head" :aria-expanded="isExpanded(item)" @click="toggleCard(item)">
+        <div
+            class="card-head"
+            role="button"
+            tabindex="0"
+            :aria-expanded="isExpanded(item)"
+            @click="toggleCard(item)"
+            @keydown.enter.self.prevent="toggleCard(item)"
+            @keydown.space.self.prevent="toggleCard(item)"
+        >
           <span class="avatar">{{ avatarText(item) }}</span>
           <span class="head-main">
             <span class="head-line">
@@ -34,8 +42,18 @@
             </span>
             <span v-if="!isExpanded(item)" class="head-snippet">{{ item.summary || '' }}</span>
           </span>
+          <button
+              type="button"
+              class="message-delete"
+              :title="t('delete')"
+              :aria-label="t('delete')"
+              @keydown.stop
+              @click.stop="requestDelete(item)"
+          >
+            <Icon icon="uiw:delete" width="16" height="16"/>
+          </button>
           <Icon class="expand-icon" :class="{open: isExpanded(item)}" icon="mdi:chevron-down" width="20" height="20"/>
-        </button>
+        </div>
 
         <div v-if="isExpanded(item)" class="card-body">
           <div v-if="loadErrors[item.emailId]" class="body-state error">
@@ -136,7 +154,7 @@ const props = defineProps({
   }
 })
 
-const emit = defineEmits(['active-change', 'thread-loaded'])
+const emit = defineEmits(['active-change', 'thread-loaded', 'delete-message'])
 const { t } = useI18n()
 const emailStore = useEmailStore()
 const settingStore = useSettingStore()
@@ -313,14 +331,20 @@ function emitThreadLoaded() {
   })
 }
 
-async function requestThread(cursor, signal) {
+async function requestThread(cursor, signal, anchorEmailId = props.emailId) {
   const params = cursor
     ? { beforeTime: cursor.beforeTime, beforeId: cursor.beforeId }
     : {}
-  return emailThread(props.emailId, params, signal)
+  return emailThread(anchorEmailId, params, signal)
 }
 
-async function loadThread({ refresh = false, fromMail = false } = {}) {
+async function loadThread({
+  refresh = false,
+  fromMail = false,
+  activateSingle = false,
+  anchorEmailId = null,
+  preferredActiveId = null
+} = {}) {
   if (busy.value && !refresh) return
   if (refresh) {
     requestSeq += 1
@@ -331,7 +355,8 @@ async function loadThread({ refresh = false, fromMail = false } = {}) {
   const signal = controller.signal
   busy.value = true
   try {
-    const data = await requestThread(null, signal)
+    const sourceId = anchorEmailId || props.emailId
+    const data = await requestThread(null, signal, sourceId)
     if (seq !== requestSeq) return
     let list = Array.isArray(data?.messages) ? [...data.messages] : []
     let more = Boolean(data?.hasMore)
@@ -339,7 +364,7 @@ async function loadThread({ refresh = false, fromMail = false } = {}) {
     const focusId = fromMail ? null : (Number(props.focusEmailId) || null)
     let attempts = 0
     while (focusId && more && cursor && !list.some(item => item.emailId === focusId) && attempts < 10) {
-      const older = await requestThread(cursor, signal)
+      const older = await requestThread(cursor, signal, sourceId)
       if (seq !== requestSeq) return
       const existing = new Set(list.map(item => item.emailId))
       list = [...(older.messages || []).filter(item => !existing.has(item.emailId)), ...list]
@@ -352,14 +377,16 @@ async function loadThread({ refresh = false, fromMail = false } = {}) {
     hasMore.value = more
     nextCursor.value = cursor
     threadId.value = data?.threadId || ''
-    const active = (focusId && list.some(item => item.emailId === focusId))
-      ? focusId
-      : list[list.length - 1]?.emailId || null
+    const active = (preferredActiveId && list.some(item => item.emailId === preferredActiveId))
+      ? preferredActiveId
+      : (focusId && list.some(item => item.emailId === focusId))
+        ? focusId
+        : list[list.length - 1]?.emailId || null
     expandedIds.clear()
     if (active) expandedIds.add(active)
     activeId.value = active
     emitThreadLoaded()
-    if (total.value > 1 && active) {
+    if ((total.value > 1 || activateSingle) && active) {
       await activate(list.find(item => item.emailId === active))
     }
   } catch (error) {
@@ -367,6 +394,35 @@ async function loadThread({ refresh = false, fromMail = false } = {}) {
   } finally {
     if (seq === requestSeq) busy.value = false
   }
+}
+
+function requestDelete(item) {
+  emit('delete-message', item)
+}
+
+async function refresh(excludedId = null) {
+  const excluded = Number(excludedId)
+  const preferredActiveId = activeId.value && activeId.value !== excluded
+    && messages.value.some(item => item.emailId === activeId.value)
+    ? activeId.value
+    : null
+  if (excluded && excluded === Number(props.emailId)) {
+    const fallback = messages.value.filter(item => item.emailId !== excluded).at(-1)?.emailId || null
+    if (!fallback) {
+      messages.value = []
+      total.value = 0
+      hasMore.value = false
+      nextCursor.value = null
+      activeId.value = null
+      expandedIds.clear()
+      emitThreadLoaded()
+      return 0
+    }
+    await loadThread({ refresh: true, activateSingle: true, anchorEmailId: fallback, preferredActiveId })
+    return total.value
+  }
+  await loadThread({ refresh: true, activateSingle: true, preferredActiveId })
+  return total.value
 }
 
 async function loadOlder() {
@@ -421,6 +477,8 @@ onUnmounted(() => {
   controller?.abort()
   window.removeEventListener('cloudmail:mail-added', onMailAdded)
 })
+
+defineExpose({ refresh })
 </script>
 
 <style scoped lang="scss">
@@ -621,6 +679,27 @@ onUnmounted(() => {
   color: var(--el-text-color-secondary);
   font-size: 12px;
   line-height: 1.5;
+}
+
+.message-delete {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin-top: 1px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--el-text-color-secondary);
+  cursor: pointer;
+
+  &:hover {
+    color: var(--el-color-danger);
+    background: var(--el-color-danger-light-9);
+  }
 }
 
 .expand-icon {

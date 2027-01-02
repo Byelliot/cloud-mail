@@ -587,6 +587,8 @@ const zh = {
     threadMe: '我',
     threadConversationCount: '共 {total} 个会话',
     threadUnnamedAttachment: '未命名附件',
+    delThreadConfirm: '确认删除整个会话中的所有邮件吗？',
+    delThreadsConfirm: '确认删除选中会话中的所有邮件吗？',
     threadMeSent: '我 · 已发送',
     threadAutoReply: '自动回复',
     threadUnknownSender: '未知发件人',

@@ -560,6 +560,8 @@ const zh = {
     emailTrackingNotTracked: '这封邮件没有追踪数据（可能发送于该功能上线前，或为系统自动回复）。',
     emailTrackingOpenCount: '打开 {count} 次',
     emailTrackingClickCount: '点击 {count} 次',
+    emailTrackingBadgeOpen: '打开 {count}',
+    emailTrackingBadgeClick: '点击 {count}',
     emailTrackingOpens: '打开次数',
     emailTrackingClicks: '点击次数',
     emailTrackingUniqueVisitors: '独立 IP',

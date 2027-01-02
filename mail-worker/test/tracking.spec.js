@@ -164,6 +164,15 @@ describe('email tracking storage and public endpoints', () => {
 		});
 		expect(tracking.clicks.find(item => item.url === 'https://example.org/first')).toBeUndefined();
 
+		const listed = await trackingService.attachListSummary(c, [
+			{ emailId, type: emailConst.type.SEND },
+			{ emailId: 999999, type: emailConst.type.SEND },
+			{ emailId, type: emailConst.type.RECEIVE }
+		]);
+		expect(listed[0]).toMatchObject({ tracked: true, openCount: 1, clickCount: 2 });
+		expect(listed[1]).toMatchObject({ tracked: false, openCount: 0, clickCount: 0 });
+		expect(listed[2].tracked).toBeUndefined();
+
 		await expect(trackingService.getEmailTracking(c, emailId, userId + 1000)).rejects.toThrow();
 		await env.db.prepare('UPDATE email SET type = ? WHERE email_id = ?')
 			.bind(emailConst.type.RECEIVE, emailId).run();
@@ -239,6 +248,7 @@ describe('automatic tracking injection on send', () => {
 
 		expect(Array.isArray(sent)).toBe(true);
 		expect(sent).toHaveLength(1);
+		expect(sent[0]).toMatchObject({ tracked: true, openCount: 0, clickCount: 0 });
 		const sentId = sent[0].emailId;
 		const savedSent = await env.db.prepare('SELECT content, type FROM email WHERE email_id = ?').bind(sentId).first();
 		expect(savedSent.type).toBe(emailConst.type.SEND);
@@ -307,6 +317,7 @@ describe('automatic tracking injection on send', () => {
 			attachments: []
 		}, senderId);
 		expect(single).toHaveLength(1);
+		expect(single[0]).toMatchObject({ tracked: true, openCount: 0, clickCount: 0 });
 		expect(requests).toHaveLength(1);
 		expect(requests[0].url).toBe('https://api.resend.com/emails');
 		const singleHtml = requests[0].body.html;
@@ -335,6 +346,8 @@ describe('automatic tracking injection on send', () => {
 		const separate = separateResult.emails;
 		expect(separateResult.error).toBe('');
 		expect(separate).toHaveLength(2);
+		expect(separate[0]).toMatchObject({ tracked: true, openCount: 0, clickCount: 0 });
+		expect(separate[1]).toMatchObject({ tracked: true, openCount: 0, clickCount: 0 });
 		expect(requests).toHaveLength(1);
 		expect(requests[0].url).toBe('https://api.resend.com/emails/batch');
 		expect(requests[0].body).toHaveLength(2);

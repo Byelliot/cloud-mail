@@ -87,7 +87,14 @@
                       <Icon v-if="item.isStar" icon="fluent-color:star-16" width="18" height="18"/>
                     </span>
                   </span>
-                  <span class="phone-time">{{ item.formatCreateTime }}</span>
+                  <span class="sender-side">
+                    <EmailTrackingBadges
+                        v-if="isMobile && item.type === 1 && item.tracked"
+                        :open-count="Number(item.openCount) || 0"
+                        :click-count="Number(item.clickCount) || 0"
+                    />
+                    <span class="phone-time">{{ item.formatCreateTime }}</span>
+                  </span>
                 </div>
                 <div>
                   <div class="email-text">
@@ -119,6 +126,11 @@
                 </div>
               </div>
               <div class="email-right" :style="showUserInfo ? 'align-self: start;':''">
+                <EmailTrackingBadges
+                    v-if="item.type === 1 && item.tracked"
+                    :open-count="Number(item.openCount) || 0"
+                    :click-count="Number(item.clickCount) || 0"
+                />
                 <span class="email-time" :style="(readState(item) === EmailUnreadEnum.UNREAD && showUnread) ? 'font-weight: bold' : ''">{{ item.formatCreateTime }}</span>
               </div>
             </div>
@@ -290,6 +302,7 @@ import {EmailUnreadEnum} from "@/enums/email-enum.js";
 import {hasPerm} from '@/perm/perm.js'
 import { UseVirtualList } from '@vueuse/components'
 import { useEventListener, useScroll } from '@vueuse/core'
+import EmailTrackingBadges from '@/components/email-tracking-badges/index.vue'
 
 const props = defineProps({
   folderId: {type: Number, default: 0},
@@ -1315,6 +1328,13 @@ function renderHighlight(value, field) {
           display: none;
         }
       }
+
+      .sender-side {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+      }
     }
 
     .email-text-skeleton {
@@ -1400,6 +1420,7 @@ function renderHighlight(value, field) {
     font-size: 12px;
     white-space: nowrap;
     display: flex;
+    gap: 10px;
     padding-left: 15px;
     align-items: center;
     @media (max-width: 1366px) {

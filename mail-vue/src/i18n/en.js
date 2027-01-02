@@ -560,6 +560,8 @@ const en = {
     emailTrackingNotTracked: 'This message has no tracking data (it may have been sent before tracking was enabled, or it is an automated reply).',
     emailTrackingOpenCount: '{count} open(s)',
     emailTrackingClickCount: '{count} click(s)',
+    emailTrackingBadgeOpen: 'Open {count}',
+    emailTrackingBadgeClick: 'Click {count}',
     emailTrackingOpens: 'Opens',
     emailTrackingClicks: 'Clicks',
     emailTrackingUniqueVisitors: 'Unique IPs',

@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import orm from '../entity/orm';
 import email from '../entity/email';
 import account from '../entity/account';
@@ -204,6 +204,36 @@ const trackingService = {
 			opens,
 			clicks
 		};
+	},
+
+	async attachListSummary(c, list) {
+		const sentIds = list
+			.filter(item => Number(item.type) === emailConst.type.SEND)
+			.map(item => item.emailId);
+		if (!sentIds.length) return list;
+
+		const rows = await orm(c).select({
+			emailId: emailTracking.emailId,
+			openCount: sql`sum(case when ${emailTrackingEvent.eventType} = 'open' then 1 else 0 end)`,
+			clickCount: sql`sum(case when ${emailTrackingEvent.eventType} = 'click' then 1 else 0 end)`
+		}).from(emailTracking)
+			.leftJoin(emailTrackingEvent, eq(emailTrackingEvent.emailId, emailTracking.emailId))
+			.where(inArray(emailTracking.emailId, sentIds))
+			.groupBy(emailTracking.emailId)
+			.all();
+		const stats = new Map(rows.map(row => [row.emailId, {
+			openCount: Number(row.openCount) || 0,
+			clickCount: Number(row.clickCount) || 0
+		}]));
+
+		for (const item of list) {
+			if (Number(item.type) !== emailConst.type.SEND) continue;
+			const stat = stats.get(item.emailId);
+			item.tracked = Boolean(stat);
+			item.openCount = stat?.openCount || 0;
+			item.clickCount = stat?.clickCount || 0;
+		}
+		return list;
 	},
 
 	async removeByEmailIds(c, values) {

@@ -154,6 +154,7 @@ const emailService = {
 
 		const [rows, totals, latest] = cursor ? [await listQuery.all()] : await db.batch(queries);
 		await this.fillMissingSummaries(c, rows);
+		await trackingService.attachListSummary(c, rows);
 		const list = rows.map(item => ({
 			...item,
 			isStar: item.starId != null ? 1 : 0
@@ -654,7 +655,7 @@ const emailService = {
 		for (const receiveEmail of recipientGroups) {
 			const emailResult = await this.saveSentEmail(c, { ...saveParams, receiveEmail });
 			const trackingDraft = this.createTrackingDraft(emailResult.content, trackingBaseUrl);
-			await this.saveTrackingDraft(c, emailResult.emailId, saveParams.userId, trackingBaseUrl, trackingDraft);
+			await this.saveTrackingDraft(c, emailResult, saveParams.userId, trackingBaseUrl, trackingDraft);
 			const inboxAddresses = [...receiveEmail, ...sendParams.ccEmail, ...sendParams.bccEmail];
 			const inboxEmail = trackingDraft ? { ...emailResult, content: trackingDraft.trackedHtml } : emailResult;
 			const emailRowList = await this.HandleOnSiteEmail(c, inboxAddresses, inboxEmail, emailResult.attList);
@@ -686,7 +687,7 @@ const emailService = {
 			const emailResult = await this.saveSentEmail(c, {
 				...saveParams, receiveEmail, providerId: result.data.id
 			});
-			await this.saveTrackingDraft(c, emailResult.emailId, saveParams.userId, trackingBaseUrl, trackingDraft);
+			await this.saveTrackingDraft(c, emailResult, saveParams.userId, trackingBaseUrl, trackingDraft);
 			yield { emails: [emailResult] };
 		}
 	},
@@ -740,7 +741,7 @@ const emailService = {
 			});
 			await this.saveTrackingDraft(
 				c,
-				emailResult.emailId,
+				emailResult,
 				saveParams.userId,
 				trackingBaseUrl,
 				separate ? trackingDrafts[index] : trackingDraft
@@ -760,10 +761,13 @@ const emailService = {
 		}
 	},
 
-	async saveTrackingDraft(c, emailId, userId, trackingBaseUrl, draft) {
+	async saveTrackingDraft(c, emailResult, userId, trackingBaseUrl, draft) {
 		if (!draft) return;
 		try {
-			await trackingService.saveDraft(c, { emailId, userId, baseUrl: trackingBaseUrl, draft });
+			await trackingService.saveDraft(c, { emailId: emailResult.emailId, userId, baseUrl: trackingBaseUrl, draft });
+			emailResult.tracked = true;
+			emailResult.openCount = 0;
+			emailResult.clickCount = 0;
 		} catch (error) {
 			console.error('保存邮件追踪数据失败:', error.message || 'unknown error');
 		}
